@@ -1,0 +1,30 @@
+name: no-co-authored-by
+
+# Owner rule: no commit in this repo carries a Co-Authored-By trailer.
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Refuse commits with a Co-Authored-By trailer
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then range="$HEAD"; else range="$BASE..$HEAD"; fi
+          bad=$(git log --format='%h %s%n%b%n--END--' $range | awk '/--END--/{c=""; next} /^[0-9a-f]{7,} /{c=$1} tolower($0) ~ /^co-authored-by:/ && c {print c; c=""}')
+          if [ -n "$bad" ]; then
+            echo "::error::Co-Authored-By trailers are not allowed. Commits: $bad"
+            exit 1
+          fi
+          echo "No Co-Authored-By trailers in $range."
