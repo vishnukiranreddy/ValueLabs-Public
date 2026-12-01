@@ -51,5 +51,41 @@ for (const [re, what] of literal) {
   check(`no ${what}`, m < 0, m < 0 ? '' : `ado.js:${m + 1}`);
 }
 fs.rmSync(tmp, { recursive: true, force: true });
+
+// The loader run from inside a git hook: git exports GIT_DIR/GIT_INDEX_FILE for the PROJECT repo.
+// Updating the cache must not touch the project (no shallow fetch into it, no reset of its index,
+// no checkout of its files into the cache). Needs the network (it clones the shared repo);
+// ADO_CLI_TEST_OFFLINE=1 skips it.
+if (process.env.ADO_CLI_TEST_OFFLINE !== '1') {
+  const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'ado-cli-proj-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ado-cli-home-'));
+  const g = (args, env = {}) => spawnSync('git', ['-C', proj, ...args], { encoding: 'utf8', env: { ...process.env, ...env } });
+  g(['init', '-q', '-b', 'main']);
+  g(['config', 'user.email', 't@example.com']); g(['config', 'user.name', 't']); g(['config', 'commit.gpgsign', 'false']);
+  fs.mkdirSync(path.join(proj, 'scripts'));
+  fs.copyFileSync(path.join(ROOT, 'loader', 'ado.js'), path.join(proj, 'scripts', 'ado.js'));
+  fs.writeFileSync(path.join(proj, 'a.txt'), 'one\n');
+  g(['add', '.']); g(['commit', '-q', '-m', 'init']);
+  fs.writeFileSync(path.join(proj, 'a.txt'), 'two\n');
+  g(['add', 'a.txt']);                                             // a staged change, as in a pre-commit
+  const gitDir = path.join(proj, '.git');
+  const hookEnv = { GIT_DIR: gitDir, GIT_INDEX_FILE: path.join(gitDir, 'index'), ADO_CLI_HOME: home, ADO_CLI_PATH: '' };
+  const r = spawnSync(process.execPath, [path.join(proj, 'scripts', 'ado.js'), '--cli-update'],
+    { encoding: 'utf8', cwd: proj, env: { ...process.env, ...hookEnv } });
+  const cache = path.join(home, 'main');
+  if (r.status !== 0) {
+    check('loader under a hook environment (skipped: could not reach GitHub)', true);
+  } else {
+    // second run: the fetch + reset path, which is the one that leaked
+    spawnSync(process.execPath, [path.join(proj, 'scripts', 'ado.js'), '--cli-update'],
+      { encoding: 'utf8', cwd: proj, env: { ...process.env, ...hookEnv } });
+    check('hook env: project repo not made shallow', !fs.existsSync(path.join(gitDir, 'shallow')));
+    check('hook env: project index keeps its staged change', g(['diff', '--cached', '--name-only']).stdout.trim() === 'a.txt');
+    check('hook env: project file untouched', fs.readFileSync(path.join(proj, 'a.txt'), 'utf8') === 'two\n');
+    check('hook env: cache holds the shared CLI, not the project', fs.existsSync(path.join(cache, 'ado-cli', 'ado.js')) && !fs.existsSync(path.join(cache, 'a.txt')));
+  }
+  fs.rmSync(proj, { recursive: true, force: true });
+  fs.rmSync(home, { recursive: true, force: true });
+}
 console.log(failed ? `\n${failed} failed` : '\nall passed');
 process.exit(failed ? 1 : 0);

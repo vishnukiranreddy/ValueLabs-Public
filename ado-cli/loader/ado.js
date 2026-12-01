@@ -60,11 +60,24 @@ function gitBin() {
   return null;
 }
 
+// Inside a git hook (pre-commit, post-checkout, ...) git exports GIT_DIR, GIT_INDEX_FILE and
+// friends, and they OVERRIDE `git -C <cache>`: a fetch/reset meant for the cache would run
+// against the project repo instead (shallowing its history and resetting its index). So every
+// git call on the cache runs without them.
+const GIT_REPO_VARS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_PREFIX', 'GIT_QUARANTINE_PATH',
+  'GIT_CEILING_DIRECTORIES', 'GIT_DISCOVERY_ACROSS_FILESYSTEM'];
+function cacheGitEnv() {
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  for (const k of Object.keys(env)) if (GIT_REPO_VARS.includes(k.toUpperCase())) delete env[k];
+  return env;
+}
+
 function git(args, opts = {}) {
   const g = gitBin();
   if (!g) return { ok: false, err: 'git was not found' };
   const r = spawnSync(g, args, { encoding: 'utf8', windowsHide: true, timeout: 60_000,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, ...opts });
+    env: cacheGitEnv(), ...opts });
   return { ok: r.status === 0, out: (r.stdout || '').trim(), err: (r.stderr || r.error?.message || '').trim() };
 }
 
@@ -97,6 +110,8 @@ function update(force = false) {
       const before = git(['-C', CACHE, 'rev-parse', '--short', 'HEAD']).out;
       const r = git(['-C', CACHE, 'reset', '--quiet', '--hard', 'FETCH_HEAD']);
       if (!r.ok) { note(`could not apply the update, using the cached copy: ${r.err.split('\n')[0]}`); return true; }
+      // The cache holds nothing but the shared repo: drop anything else that ended up in it.
+      git(['-C', CACHE, 'clean', '-fdxq', '-e', '.last-check']);
       const after = git(['-C', CACHE, 'rev-parse', '--short', 'HEAD']).out;
       if (before !== after) note(`shared CLI updated ${before} -> ${after}`);
     }
