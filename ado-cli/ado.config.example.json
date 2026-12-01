@@ -1,0 +1,31 @@
+{
+  "org": "MyOrganization",
+  "project": "My Project",
+  "pipeline": "My Project",
+  "pipelineFile": "azure-pipelines.yml",
+  "cliRef": "main",
+
+  "queueParams": {
+    "runDbTests": { "type": "boolean" },
+    "runDbRefresh": { "type": "boolean", "requiresConfirm": true }
+  },
+
+  "deploy": {
+    "prodStage": "DeployProductionVM",
+    "prodJobs": ["DeployAPIToProd", "DeployWebToProd"],
+    "devStage": "DeployDev",
+    "devJobs": ["DeployAPIToDev", "DeployWebToDev"],
+    "e2eStage": "E2E",
+    "e2eJobs": ["RunE2ETests"]
+  },
+
+  "dashboard": {
+    "site": "https://my-host.example.com",
+    "environments": [
+      { "env": "Production", "path": "MyApp", "apps": [["API", "api/health"], ["Web", "version.json"]] },
+      { "env": "Dev", "path": "MyApp_Dev", "apps": [["API", "api/health"], ["Web", "version.json"]] }
+    ],
+    "mockup": { "path": "Drafts_MyApp", "app": "Drafts", "versionPattern": "Iteration (v\\d+)" },
+    "mobileAppJson": "src/mobile/app.json"
+  }
+}
