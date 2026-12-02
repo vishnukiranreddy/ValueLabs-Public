@@ -21,7 +21,9 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then range="$HEAD"; else range="$BASE..$HEAD"; fi
+          # A new branch has no "before", and after a force-push "before" is no longer in the
+          # history: then check every commit reachable from HEAD rather than fail on a bad range.
+          if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then range="$HEAD"; else range="$BASE..$HEAD"; fi
           bad=$(git log --format='%h %s%n%b%n--END--' $range | awk '/--END--/{c=""; next} /^[0-9a-f]{7,} /{c=$1} tolower($0) ~ /^co-authored-by:/ && c {print c; c=""}')
           if [ -n "$bad" ]; then
             echo "::error::Co-Authored-By trailers are not allowed. Commits: $bad"
