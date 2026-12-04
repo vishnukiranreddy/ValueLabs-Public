@@ -23,6 +23,16 @@ const st = node([CLI, '--self-test-process']);
 check('process self-test', st.status === 0, st.stdout.split('\n').filter((l) => l.startsWith('FAIL')).join('; ') || st.stderr);
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ado-cli-test-'));
+
+// The summaries self-test is pure: it passes with no settings, AND with a project whose deploy jobs
+// differ from the defaults (a self-test must not read the project's ado.config.json).
+const sumNone = node([CLI, '--self-test-summaries'], { ADO_PROJECT_ROOT: tmp });
+check('summaries self-test, no settings', sumNone.status === 0, (sumNone.stdout.match(/FAIL.*/g) || []).join('; ') || sumNone.stderr);
+fs.writeFileSync(path.join(tmp, 'ado.config.json'), JSON.stringify({ org: 'O', project: 'P',
+  deploy: { prodStage: 'ShipIt', prodJobs: ['OnlyThisJob'], devStage: 'Dev2', devJobs: ['OnlyDevJob'], e2eJobs: ['Other'] } }));
+const sumCfg = node([CLI, '--self-test-summaries'], { ADO_PROJECT_ROOT: tmp });
+check('summaries self-test ignores the project\'s deploy settings', sumCfg.status === 0, (sumCfg.stdout.match(/FAIL.*/g) || []).join('; ') || sumCfg.stderr);
+fs.rmSync(path.join(tmp, 'ado.config.json'));
 const none = node([CLI, 'me'], { ADO_PROJECT_ROOT: tmp });
 check('no org/project: exits 1 with a hint', none.status === 1 && /ado\.config\.json/.test(none.stderr), none.stderr);
 

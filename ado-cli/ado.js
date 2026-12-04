@@ -95,7 +95,15 @@ const PROJECT_ROOT = resolveProjectRoot();
 // 1a. Per-repo settings: <repo root>/ado.config.json (all keys optional; see README)
 // ---------------------------------------------------------------------------
 const CONFIG_FILE = path.join(PROJECT_ROOT, 'ado.config.json');
+/**
+ * A `--self-test-*` run is pure: its fixtures are written against the CLI's built-in defaults
+ * (stage and job ids, pipeline names), so it must not read the project's settings. A project whose
+ * deploy jobs differ from the defaults (PODGovernance names no DeployAppToProd) otherwise failed the
+ * fixtures that name the default jobs, and its CI went red on a test about the CLI, not the project.
+ */
+const SELF_TEST_RUN = /^--self-test-/i.test(process.argv[2] || '');
 const CONFIG = (() => {
+  if (SELF_TEST_RUN) return {};
   if (!fs.existsSync(CONFIG_FILE)) return {};
   try { return JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8').replace(/^\uFEFF/, '')); }
   catch (e) {
@@ -253,7 +261,7 @@ const ORG     = process.env['ADO_ORG']     || cfg('org', '');
 const PROJECT = process.env['ADO_PROJECT'] || cfg('project', '');
 if (!ORG || !PROJECT) {
   const cmd0 = (process.argv[2] || '').toLowerCase();
-  if (!['', 'help', '--help', '-h', '--self-test-process', 'version', '--version'].includes(cmd0)) {
+  if (!SELF_TEST_RUN && !['', 'help', '--help', '-h', 'version', '--version'].includes(cmd0)) {
     console.error(JSON.stringify({
       error: 'No Azure DevOps organization/project configured.',
       hint:  `Create ${CONFIG_FILE} with {"org": "<organization>", "project": "<project>"}, ` +
