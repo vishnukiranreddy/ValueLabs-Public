@@ -15,6 +15,13 @@ const REPORTED_TYPES = new Set(['Product Backlog Item', 'Bug', 'Task', 'User Sto
 /** States the Dev deploy moves to Done. Never New or To Do (work not started), never reopened. */
 // The working states of the Basic (Doing), Scrum (Committed, In Progress) and Agile/CMMI (Active) processes.
 const CLOSE_AT_DEV = new Set(['Doing', 'Committed', 'In Progress', 'Active']);
+
+/**
+ * An item shipped in slices carries this tag until its last slice ships. Its deploys are still
+ * reported, but the Dev deploy does not close it, so an item is not closed at its first slice while
+ * the rest is still to come. Take the tag off (ado.js untag <id> keep-open) with the last slice.
+ */
+const KEEP_OPEN_TAG = 'keep-open';
 /** States that are finished. Reported on, never changed. */
 const FINISHED = new Set(['Done', 'Closed', 'Removed']);
 /** Tags of the bugs the pipeline files itself; they close only on a later green build. */
@@ -73,6 +80,9 @@ function deployAction(wi, env) {
   if (!REPORTED_TYPES.has(wi.type)) return { comment: false, close: false, reason: `a ${wi.type} is not reported` };
   if (wi.state === 'Removed') return { comment: false, close: false, reason: 'removed' };
   if (FINISHED.has(wi.state)) return { comment: true, close: false, reason: `already ${wi.state}; never reopened` };
+  if (env === 'dev' && CLOSE_AT_DEV.has(wi.state) && tags.includes(KEEP_OPEN_TAG)) {
+    return { comment: true, close: false, reason: `left ${wi.state}: tagged ${KEEP_OPEN_TAG}, more to ship` };
+  }
   const close = env === 'dev' && CLOSE_AT_DEV.has(wi.state);
   return { comment: true, close, reason: close ? 'passed the Dev deploy' : `left ${wi.state}` };
 }
@@ -107,5 +117,5 @@ function unverifiedDevComment(buildNumber, sha, smokeResult) {
 
 module.exports = {
   subjectRefs, itemsFromLog, deployComment, alreadyReported, deployAction, deployedTo,
-  devDeployUnverified, unverifiedDevComment, ENV_LABEL,
+  devDeployUnverified, unverifiedDevComment, ENV_LABEL, KEEP_OPEN_TAG,
 };
