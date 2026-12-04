@@ -23,6 +23,7 @@
  *   list   [state]                      — List sprint work items (optional state filter)
  *   create <type> <title> [desc]        — Create a new work item
  *   update <id> <field> <value>         — Update a single field on a work item
+ *   untag  <id> <tag>                   — Remove one tag (update tags only ever ADDS one)
  *   state  <id> <newState>             — Transition work item state
  *   assign <id> <assignee|me|none>     — Assign work item (email, display name, `me`,
  *                                        or `none` to CLEAR it)
@@ -662,6 +663,27 @@ async function cmdUpdate(id, field, value) {
   const doc = [{ op: 'add', path: `/fields/${fieldPath}`, value }];
   const wi = await patchWI(`/${PROJECT}/_apis/wit/workitems/${id}?api-version=7.1`, doc);
   out(pickWI(wi));
+}
+
+/**
+ * Removes one tag from a work item. `update <id> tags ...` sends an add, and Azure DevOps merges
+ * tags on an add, so a tag could be put on but never taken off (keep-open stayed on items after
+ * their last slice). Reads the tags, drops the one named (any case) and replaces the field with
+ * the rest, with a rev check so a concurrent edit is not lost. A tag the item does not carry is
+ * reported, not an error.
+ */
+async function cmdUntag(id, tag) {
+  if (!id || !tag) { err('Usage: ado.js untag <id> <tag>'); return; }
+  const { tagsWithout } = require('./lib/tags.cjs');
+  const wi = await get(`/${PROJECT}/_apis/wit/workitems/${id}?fields=System.Tags&api-version=7.1`);
+  const { removed, remaining } = tagsWithout(wi.fields?.['System.Tags'], tag);
+  if (!removed) { out({ id: wi.id, removed: false, reason: `not tagged ${tag}`, tags: wi.fields?.['System.Tags'] || '' }); return; }
+  const doc = [
+    { op: 'test', path: '/rev', value: wi.rev },
+    remaining ? { op: 'replace', path: '/fields/System.Tags', value: remaining } : { op: 'remove', path: '/fields/System.Tags' },
+  ];
+  const after = await patchWI(`/${PROJECT}/_apis/wit/workitems/${id}?api-version=7.1`, doc);
+  out({ id: after.id, removed: true, tags: after.fields?.['System.Tags'] || '' });
 }
 
 async function cmdState(id, newState) {
@@ -6935,6 +6957,7 @@ async function main() {
       '    get    <id>                               Get single WI',
       '    create <type> <title> [desc]              Create WI',
       '    update <id> <field> <value>               Update WI field',
+      '    untag  <id> <tag>                         Remove one tag (update tags only ever adds one)',
       '    state  <id> <newState>                   Transition state',
       '    assign <id> <assignee|me|none>           Assign WI (`me` = the PAT identity, `none` clears it)',
       '    comment <id> <text>                      Add comment',
@@ -7047,6 +7070,7 @@ async function main() {
       case 'get':          await cmdGet(rest[0]);                              break;
       case 'create':       await cmdCreate(rest[0], rest[1], rest.slice(2).join(' ')); break;
       case 'update':       await cmdUpdate(rest[0], rest[1], rest.slice(2).join(' ')); break;
+      case 'untag':        await cmdUntag(rest[0], rest.slice(1).join(' ')); break;
       case 'state':        await cmdState(rest[0], rest.slice(1).join(' '));   break;
       case 'assign':       await cmdAssign(rest[0], rest.slice(1).join(' ')); break;
       case 'comment':      await cmdComment(rest[0], rest.slice(1).join(' ')); break;

@@ -52,6 +52,30 @@ for (const [re, what] of literal) {
 }
 fs.rmSync(tmp, { recursive: true, force: true });
 
+// deploy-report: the Dev deploy closes a working item, but not one tagged keep-open (shipped in slices).
+{
+  const { deployAction, KEEP_OPEN_TAG } = require(path.join(ROOT, 'lib', 'deploy-report.cjs'));
+  const pbi = (tags) => ({ type: 'Product Backlog Item', state: 'Committed', tags });
+  check('deploy-report: Dev closes a Committed item', deployAction(pbi(''), 'dev').close === true);
+  check('deploy-report: keep-open holds it open at Dev, still reported',
+    deployAction(pbi(`mobile; ${KEEP_OPEN_TAG}`), 'dev').close === false && deployAction(pbi(KEEP_OPEN_TAG), 'dev').comment === true);
+  check('deploy-report: keep-open matches in any case', deployAction(pbi('Keep-Open'), 'dev').close === false);
+  check('deploy-report: Production never closes, tagged or not', deployAction(pbi(''), 'prod').close === false);
+}
+
+// tags: untag drops one tag, in any case, and says when it was not there.
+{
+  const { tagsWithout } = require(path.join(ROOT, 'lib', 'tags.cjs'));
+  const a = tagsWithout('from-mockup; keep-open; mobile', 'keep-open');
+  check('tags: removes one tag and keeps the rest', a.removed === true && a.remaining === 'from-mockup; mobile', JSON.stringify(a));
+  const b = tagsWithout('Keep-Open', 'keep-open');
+  check('tags: any case, and the last tag leaves an empty list', b.removed === true && b.remaining === '', JSON.stringify(b));
+  const c = tagsWithout('mobile', 'keep-open');
+  check('tags: a tag the item does not carry is reported, the list unchanged', c.removed === false && c.remaining === 'mobile', JSON.stringify(c));
+  const d = tagsWithout('keep-open-later; keep-open', 'keep-open');
+  check('tags: only the whole tag, not one that starts with it', d.remaining === 'keep-open-later', JSON.stringify(d));
+}
+
 // The loader run from inside a git hook: git exports GIT_DIR/GIT_INDEX_FILE for the PROJECT repo.
 // Updating the cache must not touch the project (no shallow fetch into it, no reset of its index,
 // no checkout of its files into the cache). Needs the network (it clones the shared repo);
