@@ -97,6 +97,50 @@ function runKind(run) {
   return 'Release';
 }
 
+const PIVOT_ENVS = ['Production', 'Dev'];
+
+/** One cell: the version (linked to where it was read) and ✅ / ❌ for whether the server answered. */
+function versionCell(e) {
+  if (!e) return '—';
+  const v = e.version || 'not read';
+  const text = e.address ? `[${v}](${e.address})` : v;
+  const up = e.up === true ? ' ✅' : e.up === false ? ' ❌' : '';
+  return `${text}${up}`;
+}
+
+/**
+ * The environments table's rows: API, Web, MCP and the rest in the order the servers were read, each
+ * with its Production and Dev cell; a site read once (the mockup site) shows in Production; then the
+ * phone app on Android and on iPhone.
+ */
+function environmentPivot(d) {
+  const rows = [];
+  const byApp = new Map();
+  for (const e of d.environments || []) {
+    if (PIVOT_ENVS.includes(e.env)) {
+      if (!byApp.has(e.app)) { byApp.set(e.app, {}); rows.push({ app: e.app, cells: byApp.get(e.app) }); }
+      byApp.get(e.app)[e.env] = e;
+    } else {
+      // A site with one copy (the mockup site): its own row, its value under Production.
+      rows.push({ app: `${e.env} (${e.app})`, cells: { Production: e } });
+    }
+  }
+  const out = rows.map((r) => [r.app, ...PIVOT_ENVS.map((env) => versionCell(r.cells[env]))]);
+  const appVersion = d.mobileApp && d.mobileApp.version ? `app ${d.mobileApp.version}` : 'app';
+  const phone = (m, group) => {
+    if (!m) return '—';
+    if (!m.build) return `${appVersion}, no update yet`;
+    return `${appVersion}, update from ${m.number}${group ? ' ✅' : ''}`;
+  };
+  const prod = (d.mobile || []).find((m) => m.api === 'live');
+  const dev = (d.mobile || []).find((m) => m.api !== 'live');
+  if (d.mobile && d.mobile.length) {
+    out.push(['Phone app (Android)', phone(prod, prod && prod.group), phone(dev, dev && dev.group)]);
+    out.push(['Phone app (iPhone)', prod ? (prod.build ? `${appVersion}, ${prod.ios ? `update from ${prod.number} ✅` : 'no iPhone update yet'}` : `${appVersion}, no update yet`) : '—', 'not on Dev (TestFlight takes Production)']);
+  }
+  return out;
+}
+
 /** The one-line verdict at the top: what Production runs, and whether main is green. */
 function headline(d) {
   const lag = d.prodLag || {};
@@ -135,23 +179,16 @@ function buildCicdDashboardWidgets(d) {
     ]),
   ].join('\n');
 
-  // 2. Environments. #7277: the phone app joins the table, one row per update branch: the app's own
-  // version (src/mobile/app.json) and the run whose over-the-air update it gets. It is not a server,
-  // so its Up column is blank unless an update has been published (then ✅).
-  const appVersion = d.mobileApp && d.mobileApp.version ? `app ${d.mobileApp.version}` : 'app';
-  const phoneRows = (d.mobile || []).map((m) => [
-    m.api === 'live' ? 'Production' : 'Dev',
-    'Phone app (Android)',
-    m.build ? `${appVersion}, update from ${m.number}` : `${appVersion}, no update yet`,
-    m.group ? '✅' : '',
-  ]);
+  // 2. Environments, as a pivot (owner request 2026-12-05): one row per app, one column per
+  // environment, each cell the version and whether it answered. #7277: the phone app joins it, one
+  // column per update branch: the app's own version (src/mobile/app.json) and the run whose
+  // over-the-air update it gets; it is not a server, so a cell is ✅ only when an update was published.
+  // The iPhone app (TestFlight) takes only the Production update, so its Dev cell says so.
   const envMd = [
     '### Environments and the versions they run',
     'Read from each server\'s own `api/health`, `version.json` and `mcp/health`, the mockup site\'s page, and the phone app\'s last published update.',
     '',
-    mdTable(['Environment', 'App', 'Version', 'Up'], [...(d.environments || []).map((e) => [
-      e.env, e.address ? `[${e.app}](${e.address})` : e.app, e.version || 'not read', e.up === true ? '✅' : e.up === false ? '❌' : '',
-    ]), ...phoneRows]),
+    mdTable(['App', 'Production', 'Dev'], environmentPivot(d)),
   ].join('\n');
 
   // 3. Recent runs
@@ -274,4 +311,4 @@ function buildCicdDashboardWidgets(d) {
   ];
 }
 
-module.exports = { utcMinute, duration, mark, yesNo, STAGES, stageShort, stageStates, runKind, headline, buildCicdDashboardWidgets };
+module.exports = { utcMinute, duration, mark, yesNo, STAGES, stageShort, stageStates, runKind, headline, environmentPivot, buildCicdDashboardWidgets };

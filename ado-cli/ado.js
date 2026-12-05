@@ -2858,15 +2858,19 @@ async function cmdDashboardCicdStatus(args) {
       const res = await get(`/${PROJECT}/_apis/build/builds?tagFilters=${tag}&statusFilter=completed&queryOrder=finishTimeDescending&$top=1&api-version=7.1`);
       run = (res.value || [])[0] || null;
     } catch (e) { notes.push(`builds tagged ${tag}: ${String(e?.message || e).split('\n')[0]}`); }
-    const row = { channel, api, build: run ? run.id : null, number: run ? run.buildNumber : null, group: null, runtime: null };
+    // ios: the iPhone's update group on this channel (owner request 2026-12-05), beside Android's.
+    const row = { channel, api, build: run ? run.id : null, number: run ? run.buildNumber : null, group: null, runtime: null, ios: null };
     if (run) {
       const log = self(['build-step-log', String(run.id), 'Publish the'], { json: false }) || '';
       // Each step's section starts "===== <step name> (...)"; the Dev step's name says Dev.
       for (const section of log.split(/^===== /m).slice(1)) {
         const isDev = /^Publish the Dev update/.test(section);
         if (isDev !== (channel === 'preview')) continue;
-        const m = /Published update group (\S+) for runtime (\S+)/.exec(section);
-        if (m) { row.group = m[1]; row.runtime = m[2]; }
+        // One line per platform: "Published update group <g> for runtime <r> on <platform>".
+        for (const m of section.matchAll(/Published update group (\S+) for runtime (\S+)(?: on (\w+))?/g)) {
+          if (m[3] === 'ios') { if (!row.ios) row.ios = { group: m[1], runtime: m[2] }; }
+          else if (!row.group) { row.group = m[1]; row.runtime = m[2]; }
+        }
       }
     }
     mobile.push(row);
