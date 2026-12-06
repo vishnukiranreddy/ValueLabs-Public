@@ -130,6 +130,8 @@ function environmentPivot(d) {
   const phone = (m, group) => {
     if (!m) return '—';
     if (!m.build) return `${appVersion}, no update yet`;
+    // #7617: an update reaches only an installed app with its runtime version. None installed = a warning, no tick.
+    if (group && m.androidApps === 0) return `${appVersion}, update from ${m.number} ⚠️ no app has its runtime, so Android phones take no update`;
     return `${appVersion}, update from ${m.number}${group ? ' ✅' : ''}`;
   };
   // #7613: the iPhone cell reads the channel's own iOS update group, on Production and on Dev alike
@@ -137,6 +139,7 @@ function environmentPivot(d) {
   const iphone = (m) => {
     if (!m) return '—';
     if (!m.build) return `${appVersion}, no update yet`;
+    if (m.ios && m.iosApps === 0) return `${appVersion}, update from ${m.number} ⚠️ no app has its runtime, so iPhones take no update`;
     return `${appVersion}, ${m.ios ? `update from ${m.number} ✅` : 'no iPhone update yet'}`;
   };
   const prod = (d.mobile || []).find((m) => m.api === 'live');
@@ -318,4 +321,14 @@ function buildCicdDashboardWidgets(d) {
   ];
 }
 
-module.exports = { utcMinute, duration, mark, yesNo, STAGES, stageShort, stageStates, runKind, headline, environmentPivot, buildCicdDashboardWidgets };
+/**
+ * #7617: from one publish step's log section, how many installed apps (not failed) have the update's
+ * runtime version, for Android and for iPhone. null = the log did not say (an older run), never 0.
+ */
+function phoneAppCounts(section) {
+  const am = String(section || '').match(/builds listed: \d+; with channel \S+, this runtime version and profile \S+, not failed: (\d+)/);
+  const im = String(section || '').match(/iPhone \S+ builds with channel \S+ and this runtime version, not failed: (\d+)/);
+  return { androidApps: am ? Number(am[1]) : null, iosApps: im ? Number(im[1]) : null };
+}
+
+module.exports = { phoneAppCounts, utcMinute, duration, mark, yesNo, STAGES, stageShort, stageStates, runKind, headline, environmentPivot, buildCicdDashboardWidgets };

@@ -2743,7 +2743,7 @@ async function cmdDashboardReposStats(args) {
  */
 async function cmdDashboardCicdStatus(args) {
   const { execFileSync } = require('child_process');
-  const { buildCicdDashboardWidgets, stageStates } = require('./lib/cicd-dashboard.cjs');
+  const { buildCicdDashboardWidgets, stageStates, phoneAppCounts } = require('./lib/cicd-dashboard.cjs');
   const { parseGateLog } = require('./lib/coverage-gate.cjs');
   const dryRun = args.includes('--dry-run');
   const ri = args.indexOf('--runs');
@@ -2859,13 +2859,18 @@ async function cmdDashboardCicdStatus(args) {
       run = (res.value || [])[0] || null;
     } catch (e) { notes.push(`builds tagged ${tag}: ${String(e?.message || e).split('\n')[0]}`); }
     // ios: the iPhone's update group on this channel (owner request 2026-12-05), beside Android's.
-    const row = { channel, api, build: run ? run.id : null, number: run ? run.buildNumber : null, group: null, runtime: null, ios: null };
+    // androidApps / iosApps (#7617): how many installed apps (not failed) have the update's runtime version, read from the
+    // publish step's own lines; null = the log did not say.
+    const row = { channel, api, build: run ? run.id : null, number: run ? run.buildNumber : null, group: null, runtime: null, ios: null, androidApps: null, iosApps: null };
     if (run) {
       const log = self(['build-step-log', String(run.id), 'Publish the'], { json: false }) || '';
       // Each step's section starts "===== <step name> (...)"; the Dev step's name says Dev.
       for (const section of log.split(/^===== /m).slice(1)) {
         const isDev = /^Publish the Dev update/.test(section);
         if (isDev !== (channel === 'preview')) continue;
+        const apps = phoneAppCounts(section);
+        if (row.androidApps === null) row.androidApps = apps.androidApps;
+        if (row.iosApps === null) row.iosApps = apps.iosApps;
         // One line per platform: "Published update group <g> for runtime <r> on <platform>".
         for (const m of section.matchAll(/Published update group (\S+) for runtime (\S+)(?: on (\w+))?/g)) {
           if (m[3] === 'ios') { if (!row.ios) row.ios = { group: m[1], runtime: m[2] }; }

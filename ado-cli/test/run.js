@@ -138,5 +138,26 @@ if (process.env.ADO_CLI_TEST_OFFLINE !== '1') {
   check('e2e window: custom hours are read', add('10:30', { hours: [12] }) === true && add('09:00', { hours: [12] }) === false);
   check('e2e window: no hours set adds nothing', add('07:55', { hours: [] }) === false);
 }
+// #7617: a phone update whose runtime version matches no installed app is a warning, not a tick.
+{
+  const { environmentPivot, phoneAppCounts } = require(path.join(ROOT, 'lib', 'cicd-dashboard.cjs'));
+  const row = (extra) => environmentPivot({ environments: [], mobileApp: { version: '1.2.0' },
+    mobile: [{ channel: 'production', api: 'live', build: 1, number: 'N1', group: 'g', runtime: 'r', ios: { group: 'i', runtime: 'ir' }, ...extra }, { channel: 'preview', api: 'Dev', build: null }] });
+  const cell = (rows, name) => rows.find((r) => r[0] === name)[1];
+  check('phone: a matching app gives ticks', cell(row({ androidApps: 2, iosApps: 1 }), 'Phone app (Android)').includes('✅') && cell(row({ androidApps: 2, iosApps: 1 }), 'Phone app (iPhone)').includes('✅'));
+  const none = row({ androidApps: 0, iosApps: 0 });
+  check('phone: no app with the runtime warns on Android, no tick', cell(none, 'Phone app (Android)').includes('⚠️') && !cell(none, 'Phone app (Android)').includes('✅'));
+  check('phone: no app with the runtime warns on iPhone, no tick', cell(none, 'Phone app (iPhone)').includes('⚠️') && !cell(none, 'Phone app (iPhone)').includes('✅'));
+  const mixed = row({ androidApps: 0, iosApps: 1 });
+  check('phone: Android and iPhone are judged apart', cell(mixed, 'Phone app (Android)').includes('⚠️') && cell(mixed, 'Phone app (iPhone)').includes('✅'));
+  const unknown = row({ androidApps: null, iosApps: null });
+  check('phone: an unread count keeps the old tick', cell(unknown, 'Phone app (Android)').includes('✅') && cell(unknown, 'Phone app (iPhone)').includes('✅'));
+  check('phone: no update gives no tick and no warning', !cell(row({ group: null, ios: null, androidApps: 0, iosApps: 0 }), 'Phone app (Android)').includes('⚠️'));
+  const log = 'x production builds listed: 0; with channel production, this runtime version and profile production, not failed: 0\nx iPhone testflight builds with channel production and this runtime version, not failed: 1\n';
+  const pc = phoneAppCounts(log);
+  check('phone: counts are read from the publish log', pc.androidApps === 0 && pc.iosApps === 1);
+  const pn = phoneAppCounts('nothing');
+  check('phone: a log without the lines reads null', pn.androidApps === null && pn.iosApps === null);
+}
 console.log(failed ? `\n${failed} failed` : '\nall passed');
 process.exit(failed ? 1 : 0);
