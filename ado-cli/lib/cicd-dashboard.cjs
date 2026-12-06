@@ -132,11 +132,18 @@ function environmentPivot(d) {
     if (!m.build) return `${appVersion}, no update yet`;
     return `${appVersion}, update from ${m.number}${group ? ' ✅' : ''}`;
   };
+  // #7613: the iPhone cell reads the channel's own iOS update group, on Production and on Dev alike
+  // (the Dev one is the iPhone Preview app's).
+  const iphone = (m) => {
+    if (!m) return '—';
+    if (!m.build) return `${appVersion}, no update yet`;
+    return `${appVersion}, ${m.ios ? `update from ${m.number} ✅` : 'no iPhone update yet'}`;
+  };
   const prod = (d.mobile || []).find((m) => m.api === 'live');
   const dev = (d.mobile || []).find((m) => m.api !== 'live');
   if (d.mobile && d.mobile.length) {
     out.push(['Phone app (Android)', phone(prod, prod && prod.group), phone(dev, dev && dev.group)]);
-    out.push(['Phone app (iPhone)', prod ? (prod.build ? `${appVersion}, ${prod.ios ? `update from ${prod.number} ✅` : 'no iPhone update yet'}` : `${appVersion}, no update yet`) : '—', 'not on Dev (TestFlight takes Production)']);
+    out.push(['Phone app (iPhone)', iphone(prod), iphone(dev)]);
   }
   return out;
 }
@@ -183,7 +190,7 @@ function buildCicdDashboardWidgets(d) {
   // environment, each cell the version and whether it answered. #7277: the phone app joins it, one
   // column per update branch: the app's own version (src/mobile/app.json) and the run whose
   // over-the-air update it gets; it is not a server, so a cell is ✅ only when an update was published.
-  // The iPhone app (TestFlight) takes only the Production update, so its Dev cell says so.
+  // The iPhone row reads each channel's iOS update group (#7613): TestFlight takes Production, the Preview app takes Dev.
   const envMd = [
     '### Environments and the versions they run',
     'Read from each server\'s own `api/health`, `version.json` and `mcp/health`, the mockup site\'s page, and the phone app\'s last published update.',
