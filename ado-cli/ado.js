@@ -3372,6 +3372,10 @@ async function cmdBuildQueue(args) {
   const branch = branchArg || 'main';
   const ref = branch.startsWith('refs/') ? branch : `refs/heads/${branch}`;
   const templateParameters = parseQueueParams(pairs);
+  // #7603: an E2E release due within two hours would cancel itself behind this run, so turn E2E on.
+  const { e2eWindowDecision, DEFAULT_E2E_RELEASE_HOURS } = require('./lib/build-state.cjs');
+  const e2eWindow = e2eWindowDecision({ branch, now: new Date(), params: templateParameters, hours: cfg('e2eReleaseHours', DEFAULT_E2E_RELEASE_HOURS) });
+  if (e2eWindow.add) templateParameters.runE2E = 'true';
 
   const definitionId = await resolveDefinitionId(DEFAULT_PIPELINE_NAME);
   const body = {
@@ -3386,7 +3390,7 @@ async function cmdBuildQueue(args) {
   const decision = queueDecision({ builds: listed.value || [], force, reason: forceReason });
 
   if (dryRun) {
-    out({ dryRun: true, wouldQueue: body, pipeline: DEFAULT_PIPELINE_NAME, queueDecision: decision, note: 'nothing was queued' });
+    out({ dryRun: true, wouldQueue: body, pipeline: DEFAULT_PIPELINE_NAME, queueDecision: decision, e2eWindow, note: 'nothing was queued' });
     return;
   }
   if (!decision.allow) {
@@ -3401,6 +3405,7 @@ async function cmdBuildQueue(args) {
     status: b.status, branch: b.sourceBranch,
     commit: b.sourceVersion ? b.sourceVersion.slice(0, 8) : null,
     templateParameters,
+    ...(e2eWindow.add ? { e2eAdded: e2eWindow.why } : {}),
     ...(decision.forced ? { forced: true, forceReason: decision.reason, alreadyRunning: decision.blockers } : {}),
     web: b._links && b._links.web && b._links.web.href,
     next: 'Watch it with `build-status <id>`; a provisioning run is the FIRST execution of those steps.',

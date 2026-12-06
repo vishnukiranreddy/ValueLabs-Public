@@ -121,5 +121,22 @@ if (process.env.ADO_CLI_TEST_OFFLINE !== '1') {
   fs.rmSync(proj, { recursive: true, force: true });
   fs.rmSync(home, { recursive: true, force: true });
 }
+// #7603: build-queue turns E2E on when an E2E release is due within 120 minutes (main only).
+{
+  const { e2eWindowDecision: w } = require(path.join(ROOT, 'lib', 'build-state.cjs'));
+  const at = (hhmm) => new Date(`2026-12-05T${hhmm}:00Z`);
+  const add = (hhmm, extra = {}) => w({ now: at(hhmm), ...extra }).add;
+  check('e2e window: 07:55 UTC, 08:00 release due: added', add('07:55') === true);
+  check('e2e window: exactly 120 minutes before (06:00): added', add('06:00') === true);
+  check('e2e window: 121 minutes before (05:59): not added', add('05:59') === false);
+  check('e2e window: the release minute (08:00): added', add('08:00') === true);
+  check('e2e window: one minute after (08:01), next 14:00: not added', add('08:01') === false);
+  check('e2e window: wraps past midnight (22:00 outside, 00:00 inside)', add('22:00') === false && add('00:00') === true);
+  check('e2e window: explicit runE2E=false is kept', add('07:55', { params: { runE2E: 'false' } }) === false);
+  check('e2e window: explicit runE2E=true is kept (nothing added)', add('07:55', { params: { runE2E: 'true' } }) === false);
+  check('e2e window: another branch is untouched', add('07:55', { branch: 'trial/x' }) === false && add('07:55', { branch: 'refs/heads/main' }) === true);
+  check('e2e window: custom hours are read', add('10:30', { hours: [12] }) === true && add('09:00', { hours: [12] }) === false);
+  check('e2e window: no hours set adds nothing', add('07:55', { hours: [] }) === false);
+}
 console.log(failed ? `\n${failed} failed` : '\nall passed');
 process.exit(failed ? 1 : 0);

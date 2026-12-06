@@ -247,4 +247,40 @@ function queueDecision({ builds, force = false, reason = '' }) {
   };
 }
 
-module.exports = { classifyTimeline, cancelDecision, EXECUTING, isQueuedNotStarted, QUEUED_LABEL, prodLagVerdict, rewrittenTwin, queueDecision, QUEUE_BLOCKING_STATUSES };
+/**
+ * #7603: a manual run queued shortly before an E2E release makes that release cancel itself (the
+ * release skips itself while an older run is in progress, #7105), and the next E2E release is hours
+ * away. So `build-queue` on main turns runE2E on by itself when an E2E release hour falls within the
+ * next `windowMinutes`. An explicit runE2E (true or false) is always kept. Another branch is untouched.
+ *
+ * `now` is a Date (UTC hours are used), `params` are the template parameters already given,
+ * `hours` the UTC hours of the E2E releases (the 02, 08, 14 and 20 UTC releases by default).
+ * Both ends count: exactly `windowMinutes` before a release is inside, and so is the release minute.
+ */
+const DEFAULT_E2E_RELEASE_HOURS = [2, 8, 14, 20];
+function e2eWindowDecision({ branch = 'main', now, params = {}, hours = DEFAULT_E2E_RELEASE_HOURS, windowMinutes = 120 }) {
+  const b = String(branch || '').replace(/^refs\/heads\//, '');
+  if (b !== 'main') return { add: false, why: 'not main: left as given' };
+  if (params && Object.prototype.hasOwnProperty.call(params, 'runE2E')) {
+    return { add: false, why: `runE2E=${params.runE2E} was given: kept` };
+  }
+  const t = now instanceof Date ? now : new Date(now);
+  const minuteOfDay = t.getUTCHours() * 60 + t.getUTCMinutes();
+  let soonest = null;
+  for (const h of hours || []) {
+    let wait = h * 60 - minuteOfDay;
+    if (wait < 0) wait += 24 * 60;
+    if (soonest === null || wait < soonest.wait) soonest = { hour: h, wait };
+  }
+  if (soonest === null || soonest.wait > windowMinutes) {
+    return { add: false, why: soonest === null ? 'no E2E release hours are set' : `the next E2E release (${String(soonest.hour).padStart(2, '0')}:00 UTC) is ${soonest.wait} minutes away, outside the ${windowMinutes}-minute window` };
+  }
+  return {
+    add: true,
+    hour: soonest.hour,
+    minutesAway: soonest.wait,
+    why: `#7603: the ${String(soonest.hour).padStart(2, '0')}:00 UTC release (which runs E2E) is ${soonest.wait} minutes away, so runE2E=true was added; without it that release would cancel itself behind this run. Pass runE2E=false to keep it off.`,
+  };
+}
+
+module.exports = { e2eWindowDecision, DEFAULT_E2E_RELEASE_HOURS, classifyTimeline, cancelDecision, EXECUTING, isQueuedNotStarted, QUEUED_LABEL, prodLagVerdict, rewrittenTwin, queueDecision, QUEUE_BLOCKING_STATUSES };

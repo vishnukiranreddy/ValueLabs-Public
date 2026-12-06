@@ -57,6 +57,7 @@ The commands are the same in every project. See `node scripts/ado.js help` for t
 | `pipelineFile` | `azure-pipelines.yml` | The YAML whose `parameters:`, trigger paths and schedule are read. |
 | `cliRef` | `main` | The branch or tag of this repo to run. Pin a tag only to step back from a bad release. |
 | `queueParams` | — | Extra pipeline parameters `build-queue` may set, e.g. `{ "runDbTests": { "type": "boolean" } }`. Add `"requiresConfirm": true` to a destructive one: it is then refused unless `confirmSharedDataOverwrite=true` is passed with it. |
+| `e2eReleaseHours` | `[2, 8, 14, 20]` | UTC hours of the releases that run E2E. `build-queue` on main adds `runE2E=true` itself when one falls within the next 120 minutes (an explicit `runE2E=false` is kept), because a release cancels itself behind an older run. |
 | `deploy` | the shared pipeline's names | Stage and job ids for the Production/Dev deploy and the E2E run (`prodStage`, `prodJobs`, `devStage`, `devJobs`, `e2eStage`, `e2eJobs`). |
 | `dashboard` | — | For `dashboard-cicd-status`: `site`, `environments`, `mockup`, `mobileAppJson`. |
 
