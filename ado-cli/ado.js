@@ -2909,6 +2909,84 @@ async function cmdDashboardCicdStatus(args) {
   out({ ...saved, notes });
 }
 
+/**
+ * PODGovernance #8539: the "Overview" dashboard, a 360° view of delivery from requirement to Production.
+ * Reads the open work items (with how many were raised and done in 7 days), the commits on main in 7
+ * days, and the CI/CD status command's own data (runs, coverage, E2E, environments, Production lag),
+ * and writes them as Markdown widgets on the team dashboard "Overview". Run again to refresh.
+ * --dry-run prints the widgets and writes nothing.
+ */
+async function cmdDashboardOverview(args) {
+  const { execFileSync } = require('child_process');
+  const { buildOverviewDashboardWidgets, commitFacts } = require('./lib/overview-dashboard.cjs');
+  const dryRun = args.includes('--dry-run');
+  const team = args.find((a) => !a.startsWith('--'));
+  const now = new Date().toISOString();
+  const notes = [];
+  const wiql = async (q) => ((await post(`/${PROJECT}/_apis/wit/wiql?api-version=7.1`, { query: q })).workItems || []).map((w) => w.id);
+
+  // Requirements: every open item (batched, 200 at a time), and the week's flow in and out.
+  const workItems = { open: [], createdLast7: null, closedLast7: null };
+  try {
+    const ids = await wiql(`SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = '${PROJECT}' AND [System.State] NOT IN ('Done','Closed','Removed') AND [System.WorkItemType] IN ('Product Backlog Item','Bug','Task','Feature','Epic','User Story') ORDER BY [System.Id] ASC`);
+    for (let i = 0; i < ids.length; i += 200) {
+      const batch = await post('/_apis/wit/workitemsbatch?api-version=7.1', {
+        ids: ids.slice(i, i + 200),
+        fields: ['System.Id', 'System.WorkItemType', 'System.Title', 'System.State', 'System.AssignedTo', 'System.Tags', 'System.CreatedDate'],
+      });
+      for (const w of batch.value || []) {
+        const fl = w.fields || {};
+        workItems.open.push({ id: w.id, type: fl['System.WorkItemType'], state: fl['System.State'], title: fl['System.Title'],
+          assignedTo: fl['System.AssignedTo'] ? (fl['System.AssignedTo'].displayName || String(fl['System.AssignedTo'])) : null,
+          tags: fl['System.Tags'] || '', createdDate: fl['System.CreatedDate'] });
+      }
+    }
+    workItems.createdLast7 = (await wiql(`SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = '${PROJECT}' AND [System.CreatedDate] >= @Today - 7`)).length;
+    workItems.closedLast7 = (await wiql(`SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = '${PROJECT}' AND [System.State] = 'Done' AND [Microsoft.VSTS.Common.StateChangeDate] >= @Today - 7`)).length;
+  } catch (e) { notes.push(`work items: ${String(e?.message || e).split('\n')[0]}`); }
+
+  // Development: the commits on the default branch in 7 days.
+  let commits = { total: 0, items: 0, perDay: [], kinds: [] };
+  try {
+    const repos = await get(`/${PROJECT}/_apis/git/repositories?api-version=7.1`);
+    const repo = (repos.value || []).find((x) => x.name === PROJECT) || (repos.value || [])[0];
+    const branch = String((repo && repo.defaultBranch) || 'refs/heads/main').replace(/^refs\/heads\//, '');
+    const from = new Date(Date.now() - 7 * 86_400_000).toISOString();
+    const list = await getAllPages(`/${PROJECT}/_apis/git/repositories/${repo.id}/commits?searchCriteria.itemVersion.version=${encodeURIComponent(branch)}&searchCriteria.fromDate=${encodeURIComponent(from)}&api-version=7.1`, 500, 5000, 'searchCriteria.');
+    commits = commitFacts(list, now, 7);
+  } catch (e) { notes.push(`commits: ${String(e?.message || e).split('\n')[0]}`); }
+
+  // Build, quality and deployment: the CI/CD status command's own data, so the two pages agree.
+  let cicd = null;
+  try {
+    const text = execFileSync(process.execPath, [__filename, 'dashboard-cicd-status', ...(team ? [team] : []), '--dry-run', '--runs', '10'],
+      { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], timeout: 900_000 });
+    const parsed = JSON.parse(text);
+    cicd = parsed.data || null;
+    for (const n of parsed.notes || []) notes.push(`cicd: ${n}`);
+  } catch (e) { notes.push(`dashboard-cicd-status: ${String(e?.message || e).split('\n')[0].slice(0, 160)}`); }
+  const mock = cicd && (cicd.environments || []).find((e) => e.env === 'Mockup site');
+
+  // Links to the detail pages and the board.
+  const links = {};
+  try {
+    for (const dsh of (await get(`${dashboardsPath(team)}?${DASHBOARD_API}`)).value || []) {
+      if (dsh.name === 'CI/CD status') links.cicd = dashboardUrl(team, dsh.id);
+      if (dsh.name === 'Azure Repos activity') links.repos = dashboardUrl(team, dsh.id);
+    }
+  } catch (e) { notes.push(`dashboards: ${String(e?.message || e).split('\n')[0]}`); }
+  links.boards = `${BASE_URL}/${encodeURIComponent(PROJECT)}/_boards`;
+
+  const data = { now, workItems, commits, cicd, links, mockupVersion: mock && mock.version ? mock.version : null };
+  const widgets = buildOverviewDashboardWidgets(data);
+  if (dryRun) { out({ dryRun: true, notes, widgets: widgets.map((w) => ({ name: w.name, position: w.position, size: w.size, markdown: w.settings })) }); return; }
+  const saved = await saveDashboard(team, 'Overview',
+    // At most 128 characters (VS403360).
+    'Delivery at a glance: requirements, design, development, build, quality, deployment. Refresh: ado.js dashboard-overview',
+    widgets);
+  out({ ...saved, notes });
+}
+
 async function cmdGitInfo() {
   // Get repo ID + project ID for commit linking — the two values needed by link-commit
   const repos = await get(`/${PROJECT}/_apis/git/repositories?api-version=7.1`);
@@ -7016,6 +7094,7 @@ async function main() {
       '    dashboard-widget-types [filter]           The widget catalogue: contribution ids and sizes',
       '    dashboard-repos-stats [team] [--dry-run]  Build or refresh the "Azure Repos activity" dashboard: commits, pushes, kinds of change, branches, PRs, runs on main',
       '    dashboard-cicd-status [team] [--runs N] [--dry-run]  Build or refresh the "CI/CD status" dashboard: environments and versions, runs, stages, coverage, E2E, pipeline bugs, phone app',
+      '    dashboard-overview [team] [--dry-run]     Build or refresh the "Overview" dashboard: one view from requirements to deployment (work items, commits, builds, coverage, E2E, environments)',
       '    git-info                                  Project ID + repo IDs (for link-commit)',
       '    builds [top]                              Recent pipeline runs (default 15, newest first)',
       '    builds-queued [branch]                    In-flight builds (notStarted+inProgress), newest first',
@@ -7129,6 +7208,7 @@ async function main() {
       case 'dashboard-widget-types': await cmdDashboardWidgetTypes(rest[0]);   break;
       case 'dashboard-repos-stats': await cmdDashboardReposStats(rest);        break;
       case 'dashboard-cicd-status': await cmdDashboardCicdStatus(rest);       break;
+      case 'dashboard-overview':    await cmdDashboardOverview(rest);         break;
       case 'git-info':     await cmdGitInfo();                                 break;
       case 'builds':        await cmdBuilds(rest[0]);                          break;
       case 'builds-queued': await cmdBuildsQueued(rest[0]);                    break;
