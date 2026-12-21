@@ -2573,6 +2573,40 @@ async function cmdBranchPolicyList(branch) {
 }
 
 /**
+ * build-service-can-push [branch=main] — may a pipeline push commits to this branch? (PODGovernance #8589)
+ * Reads, without changing anything, the Git permissions on the branch of the two build service
+ * identities a pipeline can run as (project scope and collection scope). With a blocking branch
+ * policy a push also needs "Bypass policies when pushing". Exit 1 when the answer is no, so a script
+ * can act on it; the verdict names the setting to change.
+ */
+async function cmdBuildServiceCanPush(branch) {
+  const { GIT_NAMESPACE, branchToken, readBits, pushVerdict } = require('./lib/git-permissions.cjs');
+  const name = (branch || 'main').replace(/^refs\/heads\//, '');
+  const repoId = await resolveRepoId();
+  const project = await get(`/_apis/projects/${PROJECT}?api-version=7.1`);
+  const token = branchToken(project.id, repoId, name);
+  const policies = await get(`/${PROJECT}/_apis/policy/configurations?api-version=7.1`);
+  const ref = `refs/heads/${name}`;
+  const branchHasPolicy = (policies.value || []).some((p) => p.isEnabled && p.isBlocking
+    && JSON.stringify((p.settings && p.settings.scope) || []).includes(ref));
+  const rows = [];
+  for (const n of [`${project.name} Build Service (${ORG})`, `Project Collection Build Service (${ORG})`]) {
+    const ids = await get(`/_apis/identities?searchFilter=General&filterValue=${encodeURIComponent(n)}&queryMembership=None&api-version=7.1`,
+      `https://vssps.dev.azure.com/${ORG}`);
+    const id = (ids.value || []).find((i) => i.providerDisplayName === n || i.customDisplayName === n) || (ids.value || [])[0];
+    if (!id) { rows.push({ name: n, found: false }); continue; }
+    const acl = await get(`/_apis/accesscontrollists/${GIT_NAMESPACE}?token=${encodeURIComponent(token)}`
+      + `&descriptors=${encodeURIComponent(id.descriptor)}&includeExtendedInfo=true&recurse=false&api-version=7.1`);
+    const aces = ((acl.value || [])[0] || {}).acesDictionary || {};
+    const info = (aces[id.descriptor] && aces[id.descriptor].extendedInfo) || {};
+    rows.push({ name: n, found: true, ...readBits(info.effectiveAllow, info.effectiveDeny), branchHasPolicy });
+  }
+  const v = pushVerdict(rows, name);
+  out({ branch: name, branchHasPolicy, identities: rows, ...v });
+  if (!v.ok) process.exitCode = 1;
+}
+
+/**
  * Create a build-validation branch policy on `branch` (default main) requiring
  * pipeline `buildDefinitionId` to pass before a PR can complete. This is what
  * gives pr-set-auto-complete a real check to wait on — without it, auto-complete
@@ -7118,6 +7152,7 @@ async function main() {
       '    pr-list [status=active]                   List PRs by status; flags `stalled` (active, auto-complete NOT armed)',
       '    dupe-check "<keywords>" [minScore]        RUN BEFORE create: open WIs + active PRs + remote branches',
       '    branch-policy-list [branch=main]              List build-validation policies on a branch',
+      '    build-service-can-push [branch=main]          May a pipeline push to the branch? Reads the build service permissions; exit 1 if not',
       '    env-approval-timeout <env> [minutes]          Read, or set and verify, an environment Approval check timeout',
       '    branch-policy-build-create <defId> [branch] [name]  Require a pipeline definition to pass before PR completion',
       '    branch-policy-delete <policyId>                Remove a branch policy',
@@ -7232,6 +7267,7 @@ async function main() {
       case 'pr-list':               await cmdPrList(rest[0]);                      break;
       case 'dupe-check':            await cmdDupeCheck(rest[0], rest[1]);          break;
       case 'branch-policy-list':        await cmdBranchPolicyList(rest[0]);                        break;
+      case 'build-service-can-push':    await cmdBuildServiceCanPush(rest[0]);                     break;
       case 'env-approval-timeout':      await cmdEnvApprovalTimeout(rest[0], rest[1]);             break;
       case 'branch-policy-build-create': await cmdBranchPolicyBuildCreate(rest[0], rest[1], rest.slice(2).join(' ')); break;
       case 'branch-policy-delete':       await cmdBranchPolicyDelete(rest[0]);                      break;

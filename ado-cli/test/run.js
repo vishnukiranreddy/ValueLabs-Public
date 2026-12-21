@@ -22,6 +22,9 @@ for (const f of [CLI, path.join(ROOT, 'loader', 'ado.js'), ...fs.readdirSync(pat
 const st = node([CLI, '--self-test-process']);
 check('process self-test', st.status === 0, st.stdout.split('\n').filter((l) => l.startsWith('FAIL')).join('; ') || st.stderr);
 
+const gp = require(path.join(ROOT, 'lib', 'git-permissions.cjs')).selfTest();
+check('git-permissions self-test (build-service-can-push)', gp.length === 0, gp.join('; '));
+
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ado-cli-test-'));
 
 // The summaries self-test is pure: it passes with no settings, AND with a project whose deploy jobs
