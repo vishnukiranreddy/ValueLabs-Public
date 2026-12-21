@@ -694,11 +694,34 @@ async function cmdUntag(id, tag) {
   out({ id: after.id, removed: true, tags: after.fields?.['System.Tags'] || '' });
 }
 
+/**
+ * Moves a work item to a state. PODGovernance #8590: a move to Done, Closed or Removed also takes
+ * off keep-open and impl-pending, which only mean something while the item is open (13 Done items
+ * still carried keep-open on 2026-12-21). One patch with a rev check, so a concurrent tag edit is
+ * not lost.
+ */
 async function cmdState(id, newState) {
   if (!id || !newState) { err('Usage: ado.js state <id> <newState>'); return; }
   const doc = [{ op: 'add', path: '/fields/System.State', value: newState }];
+  let dropped = [];
+  if (['done', 'closed', 'removed'].includes(String(newState).trim().toLowerCase())) {
+    const { openOnlyTags } = require('./lib/deploy-report.cjs');
+    const cur = await get(`/${PROJECT}/_apis/wit/workitems/${id}?fields=System.Tags&api-version=7.1`);
+    dropped = openOnlyTags(cur.fields?.['System.Tags']);
+    if (dropped.length) {
+      const remaining = tagsLeft(cur.fields?.['System.Tags'], dropped);
+      doc.unshift({ op: 'test', path: '/rev', value: cur.rev });
+      doc.push(remaining ? { op: 'replace', path: '/fields/System.Tags', value: remaining } : { op: 'remove', path: '/fields/System.Tags' });
+    }
+  }
   const wi = await patchWI(`/${PROJECT}/_apis/wit/workitems/${id}?api-version=7.1`, doc);
-  out({ id: wi.id, state: wi.fields['System.State'], title: wi.fields['System.Title'] });
+  out({ id: wi.id, state: wi.fields['System.State'], title: wi.fields['System.Title'], ...(dropped.length ? { tagsRemoved: dropped } : {}) });
+}
+
+/** The tag string with every tag in `drop` taken off (any case); '' when none is left. */
+function tagsLeft(value, drop) {
+  const { tagsWithout } = require('./lib/tags.cjs');
+  return drop.reduce((rest, t) => tagsWithout(rest, t).remaining, String(value || ''));
 }
 
 async function cmdAssign(id, assignee) {
@@ -1188,6 +1211,7 @@ async function cmdDeployReport(buildId, dryRun = false) {
           continue;
         }
         const items = lib.itemsFromLog(log);
+        const lastSlices = lib.lastSlicesFromLog(log); // #8590: "[#id last]" takes keep-open off
         // The build ID (3324), the number everyone here uses, not its build number (2026.11.19.1247).
         const text = unverified ? lib.unverifiedDevComment(b.id, b.sourceVersion, unverified) : lib.deployComment(env, b.id, b.sourceVersion);
         for (const [id, sha] of items) {
@@ -1196,19 +1220,29 @@ async function cmdDeployReport(buildId, dryRun = false) {
           try {
             const wi = await get(`/${PROJECT}/_apis/wit/workitems/${id}?fields=System.WorkItemType,System.State,System.Tags&api-version=7.1`);
             const f = wi.fields || {};
-            const act0 = lib.deployAction({ type: f['System.WorkItemType'], state: f['System.State'], tags: f['System.Tags'] }, env);
-            const act = unverified && act0.comment ? { ...act0, close: false, reason: `deployed to Dev, smoke gate ${unverified}: told, not closed` } : act0;
+            const act0 = lib.deployAction({ type: f['System.WorkItemType'], state: f['System.State'], tags: f['System.Tags'] }, env, { lastSlice: lastSlices.has(id) });
+            // an unverified Dev deploy closes nothing, so it takes off only a finished item's stale tags.
+            const act = unverified && act0.comment
+              ? { ...act0, close: false, dropTags: act0.close ? [] : act0.dropTags, reason: `deployed to Dev, smoke gate ${unverified}: told, not closed` }
+              : act0;
             Object.assign(row, { state: f['System.State'], ...act });
             if (dryRun || !act.comment) continue;
             const thread = await get(`/${PROJECT}/_apis/wit/workItems/${id}/comments?$top=50&api-version=7.1-preview.3`);
             if (lib.alreadyReported((thread.comments || []).map((c) => c.text), env, b.id)) { row.alreadyReported = true; continue; }
             await post(`/${PROJECT}/_apis/wit/workItems/${id}/comments?api-version=7.1-preview.3`, { text });
             row.commented = true;
+            // #8590: the open-only tags (keep-open, impl-pending) come off with the close, in one patch.
+            const tagOps = act.dropTags.length
+              ? [tagsLeft(f['System.Tags'], act.dropTags)].map((rest) => (rest ? { op: 'replace', path: '/fields/System.Tags', value: rest } : { op: 'remove', path: '/fields/System.Tags' }))
+              : [];
             if (act.close) {
               const done = (await processProfile()).doneStateOf(f['System.WorkItemType']);
-              await patchWI(`/${PROJECT}/_apis/wit/workitems/${id}?api-version=7.1`, [{ op: 'add', path: '/fields/System.State', value: done }]);
+              await patchWI(`/${PROJECT}/_apis/wit/workitems/${id}?api-version=7.1`, [{ op: 'add', path: '/fields/System.State', value: done }, ...tagOps]);
               row.closed = true;
+            } else if (tagOps.length) {
+              await patchWI(`/${PROJECT}/_apis/wit/workitems/${id}?api-version=7.1`, tagOps);
             }
+            if (tagOps.length) row.tagsRemoved = act.dropTags;
           } catch (e) {
             row.error = e.message.split('\n')[0];
             warn(`${env}: #${id}: ${row.error}`);
@@ -7058,14 +7092,14 @@ async function main() {
       '    create <type> <title> [desc]              Create WI',
       '    update <id> <field> <value>               Update WI field',
       '    untag  <id> <tag>                         Remove one tag (update tags only ever adds one)',
-      '    state  <id> <newState>                   Transition state',
+      '    state  <id> <newState>                   Transition state (Done/Closed/Removed also drop keep-open, impl-pending)',
       '    assign <id> <assignee|me|none>           Assign WI (`me` = the PAT identity, `none` clears it)',
       '    comment <id> <text>                      Add comment',
     '    comments <id> [limit=50]                 READ the comment thread, oldest-first',
       '    build-testfailures <buildId>              PUBLISHED results only — Playwright smoke/E2E. jest+vitest are NOT published, so a red unit suite reports 0: use build-step-log. Breakdown: failed + abandoned + full map + NAMES when failed>0',
     '    nightly-alert <buildId> [stage]           Nightly FAILED: comment on the one open `nightly-red` bug, or create+tag it at Priority 1',
     '    pipeline-alert <buildId> [--dry-run]      Any main run FAILED: comment on the one open `pipeline-red` bug, or create it at Priority 1',
-    '    deploy-report <buildId> [--dry-run]       Say on each work item its change reached Dev/Production; close at the Dev deploy',
+    '    deploy-report <buildId> [--dry-run]       Say on each work item its change reached Dev/Production; close at the Dev deploy (keep-open waits for a "[#id last]" subject)',
       '    nightly-ok    <buildId>                   Nightly PASSED: comment and close that bug, so the next outage opens a fresh one',
       '    stale  [hours]                            Abandoned leases: working-state items idle >= N hours (default 24)',
       '    claim  <id> [hours]                       Take a lease: sets state+assignee atomically (rev CAS); refuses if held',

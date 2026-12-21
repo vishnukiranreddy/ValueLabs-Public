@@ -24,6 +24,20 @@ const CLOSE_AT_DEV = new Set(['Doing', 'Committed', 'In Progress', 'Active']);
 const KEEP_OPEN_TAG = 'keep-open';
 /** States that are finished. Reported on, never changed. */
 const FINISHED = new Set(['Done', 'Closed', 'Removed']);
+
+/**
+ * PODGovernance #8590: tags that only mean something while an item is open. keep-open says more
+ * slices are to come; impl-pending says the build is still to do. Both were left on finished items
+ * (13 Done items kept keep-open on 2026-12-21), because only a session running untag removed them.
+ * They come off when an item closes: at the Dev deploy, by ado.js state, or when deploy-report finds
+ * a finished item still carrying one.
+ */
+const OPEN_ONLY_TAGS = [KEEP_OPEN_TAG, 'impl-pending'];
+
+/** The open-only tags this tag string carries, as written on the item. */
+function openOnlyTags(tags) {
+  return String(tags || '').split(';').map((t) => t.trim()).filter((t) => OPEN_ONLY_TAGS.includes(t.toLowerCase()));
+}
 /** Tags of the bugs the pipeline files itself; they close only on a later green build. */
 const PIPELINE_BUG_TAGS = ['pipeline-red', 'nightly-red'];
 
@@ -40,6 +54,30 @@ function subjectRefs(subject) {
   const bracketed = [...s.matchAll(/\(([^()]*#\d[^()]*)\)/g)].flatMap((m) => nums(m[1]));
   const found = bracketed.length ? bracketed : nums(s);
   return [...new Set(found)];
+}
+
+/**
+ * PODGovernance #8590: the items a commit subject marks as their LAST slice, written as the item
+ * number followed by the word last, such as "[#8575 last]" or "(#8575 last, #8576)". The Dev deploy
+ * then takes keep-open off that item and closes it, so the tag no longer waits for a session to
+ * remember ado.js untag (#8523 and #8509 said they were finished and kept the tag). Only an item the
+ * subject names itself counts.
+ */
+function lastSliceRefs(subject) {
+  const s = String(subject || '');
+  const own = new Set(subjectRefs(s));
+  const marked = [...s.matchAll(/(?:AB)?#(\d{1,7})\s+last\b/gi)].map((m) => Number(m[1]));
+  return [...new Set(marked.filter((id) => own.has(id)))];
+}
+
+/** The items any commit in a `git log --format=%H%x1f%s` list marks as its last slice. */
+function lastSlicesFromLog(log) {
+  const ids = new Set();
+  for (const line of String(log || '').split('\n')) {
+    const subject = line.split('\x1f')[1];
+    if (subject) for (const id of lastSliceRefs(subject)) ids.add(id);
+  }
+  return ids;
 }
 
 /**
@@ -68,10 +106,17 @@ function alreadyReported(commentTexts, env, buildNumber) {
 }
 
 /**
- * What to do with one work item for one deploy: { comment, close, reason }.
- * `wi` is { type, state, tags } (tags as AzDO gives them, "a; b").
+ * What to do with one work item for one deploy: { comment, close, dropTags, reason }.
+ * `wi` is { type, state, tags } (tags as AzDO gives them, "a; b"). `opts.lastSlice` is true when a
+ * commit in the range marked this item's last slice (#8590). dropTags lists the tags to take off:
+ * the open-only tags of an item this deploy closes, or of one already finished.
  */
-function deployAction(wi, env) {
+function deployAction(wi, env, opts = {}) {
+  const act = deployDecision(wi, env, opts);
+  return { dropTags: [], ...act };
+}
+
+function deployDecision(wi, env, { lastSlice = false } = {}) {
   if (!wi) return { comment: false, close: false, reason: 'not found' };
   const tags = String(wi.tags || '').split(';').map((t) => t.trim().toLowerCase());
   if (PIPELINE_BUG_TAGS.some((t) => tags.includes(t))) {
@@ -79,12 +124,17 @@ function deployAction(wi, env) {
   }
   if (!REPORTED_TYPES.has(wi.type)) return { comment: false, close: false, reason: `a ${wi.type} is not reported` };
   if (wi.state === 'Removed') return { comment: false, close: false, reason: 'removed' };
-  if (FINISHED.has(wi.state)) return { comment: true, close: false, reason: `already ${wi.state}; never reopened` };
-  if (env === 'dev' && CLOSE_AT_DEV.has(wi.state) && tags.includes(KEEP_OPEN_TAG)) {
+  if (FINISHED.has(wi.state)) {
+    const stale = openOnlyTags(wi.tags);
+    return { comment: true, close: false, dropTags: stale, reason: `already ${wi.state}; never reopened${stale.length ? `; ${stale.join(', ')} taken off` : ''}` };
+  }
+  if (env === 'dev' && CLOSE_AT_DEV.has(wi.state) && tags.includes(KEEP_OPEN_TAG) && !lastSlice) {
     return { comment: true, close: false, reason: `left ${wi.state}: tagged ${KEEP_OPEN_TAG}, more to ship` };
   }
   const close = env === 'dev' && CLOSE_AT_DEV.has(wi.state);
-  return { comment: true, close, reason: close ? 'passed the Dev deploy' : `left ${wi.state}` };
+  if (!close) return { comment: true, close, reason: `left ${wi.state}` };
+  const kept = tags.includes(KEEP_OPEN_TAG);
+  return { comment: true, close, dropTags: openOnlyTags(wi.tags), reason: kept ? `last slice shipped: ${KEEP_OPEN_TAG} taken off, passed the Dev deploy` : 'passed the Dev deploy' };
 }
 
 /** Whether this run's timeline counts as a deploy to `env`. Dev also needs the Smoke gate to pass. */
@@ -116,6 +166,6 @@ function unverifiedDevComment(buildNumber, sha, smokeResult) {
 }
 
 module.exports = {
-  subjectRefs, itemsFromLog, deployComment, alreadyReported, deployAction, deployedTo,
+  subjectRefs, itemsFromLog, lastSliceRefs, lastSlicesFromLog, openOnlyTags, OPEN_ONLY_TAGS, deployComment, alreadyReported, deployAction, deployedTo,
   devDeployUnverified, unverifiedDevComment, ENV_LABEL, KEEP_OPEN_TAG,
 };

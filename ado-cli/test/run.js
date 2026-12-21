@@ -73,6 +73,36 @@ fs.rmSync(tmp, { recursive: true, force: true });
   check('deploy-report: Production never closes, tagged or not', deployAction(pbi(''), 'prod').close === false);
 }
 
+// #8590: keep-open and impl-pending come off at the right time.
+{
+  const { deployAction, lastSliceRefs, lastSlicesFromLog, openOnlyTags } = require(path.join(ROOT, 'lib', 'deploy-report.cjs'));
+  const pbi = (tags, state = 'Committed') => ({ type: 'Product Backlog Item', state, tags });
+  const last = deployAction(pbi('from-mockup; keep-open; impl-pending'), 'dev', { lastSlice: true });
+  check('last slice: the Dev deploy closes a keep-open item and takes both open-only tags off',
+    last.close === true && JSON.stringify(last.dropTags) === '["keep-open","impl-pending"]', JSON.stringify(last));
+  const notLast = deployAction(pbi('keep-open'), 'dev', { lastSlice: false });
+  check('not the last slice: keep-open still holds it open, no tag taken off', notLast.close === false && notLast.dropTags.length === 0, JSON.stringify(notLast));
+  const prodLast = deployAction(pbi('keep-open'), 'prod', { lastSlice: true });
+  check('last slice at Production: nothing closes, no tag taken off', prodLast.close === false && prodLast.dropTags.length === 0, JSON.stringify(prodLast));
+  const plain = deployAction(pbi('mobile; impl-pending'), 'dev');
+  check('a plain close takes impl-pending off and keeps other tags', plain.close === true && JSON.stringify(plain.dropTags) === '["impl-pending"]', JSON.stringify(plain));
+  const done = deployAction(pbi('Keep-Open; mobile', 'Done'), 'dev');
+  check('an item already Done loses a stale keep-open, in any case, and is not reopened', done.close === false && JSON.stringify(done.dropTags) === '["Keep-Open"]', JSON.stringify(done));
+  check('an item already Done with no stale tag: nothing to take off', deployAction(pbi('mobile', 'Done'), 'dev').dropTags.length === 0);
+  check('a New item is never closed, last slice or not', deployAction(pbi('keep-open', 'New'), 'dev', { lastSlice: true }).close === false);
+  check('a pipeline bug keeps its tags', deployAction({ type: 'Bug', state: 'Committed', tags: 'pipeline-red; keep-open' }, 'dev', { lastSlice: true }).dropTags.length === 0);
+  check('lastSliceRefs: [#8575 last]', JSON.stringify(lastSliceRefs('✨ feat(x): words [#8575 last]')) === '[8575]');
+  check('lastSliceRefs: only the marked item of two', JSON.stringify(lastSliceRefs('fix(y): z (#8575 last, #8576)')) === '[8575]');
+  check('lastSliceRefs: any case, LAST', JSON.stringify(lastSliceRefs('fix: a [#12 LAST]')) === '[12]');
+  check('lastSliceRefs: no mark, nothing', lastSliceRefs('fix: the last word [#8575]').length === 0);
+  check('lastSliceRefs: "lastly" is not the mark', lastSliceRefs('fix: a [#8575 lastly]').length === 0);
+  check('lastSliceRefs: a number mentioned outside the brackets is not the commit\'s own', lastSliceRefs('fix: after #77 last week (#8575)').length === 0);
+  const log = 'aaa\x1ffeat: one [#1 last]\nbbb\x1ffeat: two [#2]\n';
+  const set = lastSlicesFromLog(log);
+  check('lastSlicesFromLog: reads every subject', set.has(1) && !set.has(2) && set.size === 1, JSON.stringify([...set]));
+  check('openOnlyTags: only keep-open and impl-pending, as written', JSON.stringify(openOnlyTags('from-mockup; Impl-Pending; keep-open-later; keep-open')) === '["Impl-Pending","keep-open"]');
+}
+
 // tags: untag drops one tag, in any case, and says when it was not there.
 {
   const { tagsWithout } = require(path.join(ROOT, 'lib', 'tags.cjs'));
