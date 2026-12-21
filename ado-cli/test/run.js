@@ -106,6 +106,28 @@ fs.rmSync(tmp, { recursive: true, force: true });
   check('openOnlyTags: only keep-open and impl-pending, as written', JSON.stringify(openOnlyTags('from-mockup; Impl-Pending; keep-open-later; keep-open')) === '["Impl-Pending","keep-open"]');
 }
 
+// #8591: keep-open-review sorts keep-open items so a person sees the ones that need a decision.
+{
+  const { classify, isNoiseComment, newest, commitDatesFromLog } = require(path.join(ROOT, 'lib', 'keep-open-review.cjs'));
+  const { subjectRefs } = require(path.join(ROOT, 'lib', 'deploy-report.cjs'));
+  const now = '2026-12-21T12:00:00Z';
+  check('review: a Done item still tagged is finished', classify({ state: 'Done', lastCommit: '2026-12-20T00:00:00Z' }, now).kind === 'finished');
+  check('review: Removed counts as finished too', classify({ state: 'Removed', lastCommit: null }, now).kind === 'finished');
+  check('review: open with no commit naming it is noSlice, even with a recent comment',
+    classify({ state: 'Committed', lastCommit: null, lastComment: '2026-12-21T10:00:00Z' }, now).kind === 'noSlice');
+  check('review: a commit 10 days ago and nothing since is idle', classify({ state: 'Committed', lastCommit: '2026-12-11T12:00:00Z', lastComment: null }, now).kind === 'idle');
+  check('review: an old commit but a comment today is active', classify({ state: 'Committed', lastCommit: '2026-12-01T00:00:00Z', lastComment: '2026-12-21T09:00:00Z' }, now).kind === 'active');
+  check('review: a commit 6 days ago is active at 7 days, idle at 5',
+    classify({ state: 'In Progress', lastCommit: '2026-12-15T12:00:00Z' }, now, 7).kind === 'active' && classify({ state: 'In Progress', lastCommit: '2026-12-15T12:00:00Z' }, now, 5).kind === 'idle');
+  check('review: a deploy report is not work on the item', isNoiseComment('Deployed to Dev in build 3935 (commit 5cfbfb9ea).') && isNoiseComment('<div>Deployed to Production in build 1 (commit a).</div>'));
+  check('review: a person\'s comment is work', !isNoiseComment('Slice 1 shipped. Deployed to Dev next.'));
+  check('review: newest picks the latest date and skips nulls', newest([null, '2026-12-01T00:00:00Z', '2026-12-05T00:00:00Z']) === '2026-12-05T00:00:00.000Z' && newest([]) === null);
+  const log = 'c3\x1f2026-12-20T00:00:00Z\x1ffeat: b (#2)\nc2\x1f2026-12-10T00:00:00Z\x1ffix: a (#1)\nc1\x1f2026-12-01T00:00:00Z\x1ffeat: a (#1)\n';
+  const dates = commitDatesFromLog(log, subjectRefs);
+  check('review: each item keeps its newest commit date', dates.get(1) === '2026-12-10T00:00:00Z' && dates.get(2) === '2026-12-20T00:00:00Z' && dates.size === 2, JSON.stringify([...dates]));
+  check('review: a passing mention outside the brackets is not the item\'s commit', !commitDatesFromLog('c\x1f2026-12-20T00:00:00Z\x1ffix: like #9 did (#3)\n', subjectRefs).has(9));
+}
+
 // tags: untag drops one tag, in any case, and says when it was not there.
 {
   const { tagsWithout } = require(path.join(ROOT, 'lib', 'tags.cjs'));

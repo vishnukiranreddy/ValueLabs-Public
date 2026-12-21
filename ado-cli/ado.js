@@ -1169,6 +1169,62 @@ async function cmdPipelineAlert(buildId, dryRun = false) {
  * never change a build's result (the PipelineWatch rule, #4582). With no earlier deploy found, or
  * commits git cannot list, that environment is skipped rather than guessed. --dry-run writes nothing.
  */
+/**
+ * PODGovernance #8591: every item tagged keep-open, sorted into finished (Done but still tagged),
+ * noSlice (no commit subject on main names it), idle (no commit or comment for N days) and active.
+ * --fix takes the tag off the finished ones only; the rest are for a person to decide.
+ */
+async function cmdKeepOpenReview(args) {
+  const lib = require('./lib/keep-open-review.cjs');
+  const { subjectRefs } = require('./lib/deploy-report.cjs');
+  const { tagsWithout } = require('./lib/tags.cjs');
+  const fix = args.includes('--fix');
+  const di = args.indexOf('--days');
+  const days = di >= 0 ? Number(args[di + 1]) : 7;
+  if (!Number.isFinite(days) || days <= 0) { err('Usage: ado.js keep-open-review [--days N] [--fix]'); return; }
+  const wiql = `SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = '${PROJECT}' AND [System.Tags] CONTAINS 'keep-open' ORDER BY [System.Id]`;
+  const ids = ((await post(`/${PROJECT}/_apis/wit/wiql?api-version=7.1`, { query: wiql })).workItems || []).map((w) => w.id);
+  const items = [];
+  for (let i = 0; i < ids.length; i += 200) {
+    const batch = await post(`/_apis/wit/workitemsbatch?api-version=7.1`, {
+      ids: ids.slice(i, i + 200), fields: ['System.Id', 'System.Title', 'System.State', 'System.Tags', 'System.AssignedTo'],
+    });
+    items.push(...(batch.value || []));
+  }
+  let ref = 'origin/main';
+  try { git(['rev-parse', '--verify', '-q', ref]); } catch { ref = 'HEAD'; }
+  const commits = lib.commitDatesFromLog(git(['log', ref, '--since=365.days', '--format=%H%x1f%cI%x1f%s'], { maxBuffer: 256 * 1024 * 1024 }), subjectRefs);
+  const now = new Date().toISOString();
+  const report = { days, ref, total: items.length, finished: [], noSlice: [], idle: [], active: [] };
+  for (const wi of items) {
+    const f = wi.fields || {};
+    // The keep-open tag itself, not one that only starts with it (WIQL CONTAINS matches both).
+    if (!String(f['System.Tags'] || '').split(';').some((t) => t.trim().toLowerCase() === 'keep-open')) continue;
+    let lastComment = null;
+    try {
+      const thread = await get(`/${PROJECT}/_apis/wit/workItems/${wi.id}/comments?$top=200&api-version=7.1-preview.3`);
+      lastComment = lib.newest((thread.comments || []).filter((c) => !lib.isNoiseComment(c.text)).map((c) => c.createdDate));
+    } catch { /* an unreadable thread counts as no comment */ }
+    const row = { id: wi.id, state: f['System.State'], title: String(f['System.Title'] || '').slice(0, 120), lastCommit: commits.get(wi.id) || null, lastComment };
+    const v = lib.classify(row, now, days);
+    row.reason = v.reason;
+    if (fix && v.kind === 'finished') {
+      const cur = await get(`/${PROJECT}/_apis/wit/workitems/${wi.id}?fields=System.Tags&api-version=7.1`);
+      const { removed, remaining } = tagsWithout(cur.fields?.['System.Tags'], 'keep-open');
+      if (removed) {
+        await patchWI(`/${PROJECT}/_apis/wit/workitems/${wi.id}?api-version=7.1`, [
+          { op: 'test', path: '/rev', value: cur.rev },
+          remaining ? { op: 'replace', path: '/fields/System.Tags', value: remaining } : { op: 'remove', path: '/fields/System.Tags' },
+        ]);
+        row.fixed = true;
+      }
+    }
+    report[v.kind].push(row);
+  }
+  report.counts = { finished: report.finished.length, noSlice: report.noSlice.length, idle: report.idle.length, active: report.active.length };
+  out(report);
+}
+
 async function cmdDeployReport(buildId, dryRun = false) {
   const warn = (msg) => console.log(`##vso[task.logissue type=warning]deploy-report: ${msg}`);
   if (!buildId) { err('Usage: ado.js deploy-report <buildId> [--dry-run]'); return; }
@@ -7134,6 +7190,7 @@ async function main() {
     '    nightly-alert <buildId> [stage]           Nightly FAILED: comment on the one open `nightly-red` bug, or create+tag it at Priority 1',
     '    pipeline-alert <buildId> [--dry-run]      Any main run FAILED: comment on the one open `pipeline-red` bug, or create it at Priority 1',
     '    deploy-report <buildId> [--dry-run]       Say on each work item its change reached Dev/Production; close at the Dev deploy (keep-open waits for a "[#id last]" subject)',
+    '    keep-open-review [--days N] [--fix]       keep-open items: finished, never shipped a slice, or idle N days (7); --fix untags the finished',
       '    nightly-ok    <buildId>                   Nightly PASSED: comment and close that bug, so the next outage opens a fresh one',
       '    stale  [hours]                            Abandoned leases: working-state items idle >= N hours (default 24)',
       '    claim  <id> [hours]                       Take a lease: sets state+assignee atomically (rev CAS); refuses if held',
@@ -7249,6 +7306,7 @@ async function main() {
       case 'nightly-alert': await cmdNightlyAlert(rest[0], rest.slice(1).join(' ')); break;
       case 'pipeline-alert': await cmdPipelineAlert(rest[0], rest[1] === '--dry-run'); break;
       case 'deploy-report':  await cmdDeployReport(rest[0], rest[1] === '--dry-run'); break;
+      case 'keep-open-review': await cmdKeepOpenReview(rest); break;
       case 'nightly-ok':    await cmdNightlyOk(rest[0]);                        break;
       case 'stale':        await cmdStale(rest[0]);                            break;
       case 'claim':        await cmdClaim(rest[0], rest[1]);                   break;
