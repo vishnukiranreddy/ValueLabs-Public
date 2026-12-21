@@ -180,8 +180,8 @@ function readTriggerIncludePaths() {
     return { paths: [], why: `cannot read azure-pipelines.yml: ${e.message}` };
   }
   const lines = yml.split(/\r?\n/);
-  // `trigger: none` means no run on push; every commit waits for the even-hour release
-  // run, so there is no path list and the raw count is the right one, not a fallback.
+  // `trigger: none` means no run on push; every commit waits for the next scheduled release
+  // run (every 3 hours), so there is no path list and the raw count is the right one, not a fallback.
   if (lines.some((l) => /^trigger:\s*none\s*(#.*)?$/.test(l))) return { paths: [], none: true, why: '`trigger: none`' };
   const start = lines.findIndex((l) => /^trigger:\s*$/.test(l));
   if (start === -1) return { paths: [], why: 'no top-level `trigger:` block' };
@@ -3844,7 +3844,7 @@ async function cmdFailFastCancel(id, selfStage) {
   const { failFastDecision } = require('./lib/pipeline-red.cjs');
   const decision = failFastDecision({
     rawStatus: b.status, sourceBranch: b.sourceBranch, reason: b.reason,
-    release: Array.isArray(b.tags) && b.tags.includes('release'), // the even-hour release run
+    release: Array.isArray(b.tags) && b.tags.includes('release'), // the scheduled release run
     selfStage: selfStage || '', stages: eff.unknown ? null : eff.stages,
   });
   if (!decision.allowed) { out({ action: 'none', buildId: Number(id), code: decision.code, reason: decision.reason }); return; }
@@ -6431,7 +6431,7 @@ async function cmdCiHealth(branch) {
           // version set the specific note above this block and the line below silently
           // replaced it.
           gitNote = trigger.none
-            ? 'trigger: none: no run on push, so every commit since the newest run waits for the next even-hour release run (00, 04, 06 ... 20 UTC); that is expected, not starvation'
+            ? 'trigger: none: no run on push, so every commit since the newest run waits for the next scheduled release run (every 3 hours: 00, 03, 06 ... 21 UTC); that is expected, not starvation'
             : TRIGGER_PATHS.length
             ? 'could not count trigger-path commits; falling back to the RAW count, which over-reports'
             : `could not read trigger paths from azure-pipelines.yml (${trigger.why}); falling back to the RAW count, which over-reports`;
