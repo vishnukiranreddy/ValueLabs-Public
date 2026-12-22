@@ -3966,6 +3966,8 @@ const DEV_DEPLOY_STAGE_ID = cfg('deploy.devStage', 'DeployDev');
 const DEV_DEPLOY_JOB_IDS = cfg('deploy.devJobs', ['DeployAPIToDev', 'DeployWebToDev', 'DeployMcpToDev', 'DeployAppToDev']);
 const E2E_STAGE_ID = cfg('deploy.e2eStage', 'E2E');
 const E2E_RUN_JOB_IDS = cfg('deploy.e2eJobs', ['RunE2ETests']);
+// PODGovernance #8752: true where Production deploys only after the E2E job SUCCEEDED (PODGovernance #7080).
+const PROD_NEEDS_E2E = cfg('deploy.prodNeedsE2E', false) === true;
 
 /**
  * read the deploy JOBS under one stage and say whether any of them ran.
@@ -4266,7 +4268,7 @@ function deploySkippingParams(templateParameters) {
   return DEPLOY_SKIPPING_PARAMS.filter((k) => String(templateParameters[k] ?? '').toLowerCase() === 'true');
 }
 
-function prodNotDeployedReason(eff, rawStatus, skipParams = []) {
+function prodNotDeployedReason(eff, rawStatus, skipParams = [], needsE2E = PROD_NEEDS_E2E) {
   if (eff.prodDeployed) return null;
   // FIRST, ahead of the approval arms. With one of these ticked no deploy was ever going
   // to run, so an approval that lapsed on a report stage is not the reason, and naming it sends
@@ -4367,6 +4369,19 @@ function prodNotDeployedReason(eff, rawStatus, skipParams = []) {
   const stageResult = prodStage ? (prodStage.result ?? null) : null;
   const stageRan = stageResult === 'succeeded' || stageResult === 'succeededWithIssues';
   const everyJobSkipped = skipped.length > 0 && skipped.every((j) => j.result === 'skipped');
+  // PODGovernance #8752: where Production deploys only after E2E passed, an E2E job that did not SUCCEED skips the
+  // approval job and every deploy job after it while the stage reads succeeded. Build 3957: E2E was held by the
+  // 6-hour limit and this said "change flags", a cause and a remedy that did not apply.
+  if (needsE2E && stageRan && everyJobSkipped && eff.e2eRun) {
+    const e2eJob = (eff.e2eRun.jobs || []).find((j) => E2E_RUN_JOB_IDS.includes(j.job));
+    if (!e2eJob || e2eJob.result !== 'succeeded') {
+      const what = !e2eJob || e2eJob.result === 'skipped'
+        ? `did not run${e2eJob ? ` (${e2eJob.job}=skipped)` : ''}`
+        : `did not pass (${e2eJob.job}=${e2eJob.result})`;
+      return `Production deploys only after E2E passes on Dev, and in this build E2E ${what}, so the approval `
+        + `and every deploy job skipped: ${observed}. To ship, queue a run with runE2E=true or wait for the next E2E release.`;
+    }
+  }
   if (!prodStage || (stageRan && everyJobSkipped)) {
     return 'The Production deploy stage ran but EVERY deploy job skipped, so nothing shipped — '
       + `${observed}. `
@@ -4480,6 +4495,27 @@ function selfTestSummaries() {
       { ...base, prodDeployJobs: [job('skipped'), job('skipped')],
         stages: [st('CI', 'succeeded'), st('DeployProductionVM', 'succeeded')] },
       '[change-flag case]', null, 'SKIPPED WHOLESALE'],
+    // PODGovernance #8752, build 3957: E2E held by the 6-hour limit, so the approval and every deploy job skipped.
+    ['E2E skipped where Production needs it → names E2E, not the change flags',
+      { ...base, prodDeployJobs: [job('skipped')], stages: [st('DeployProductionVM', 'succeeded')],
+        e2eRun: { jobs: [{ job: 'RunE2ETests', result: 'skipped' }] } },
+      'E2E did not run (RunE2ETests=skipped)', null, '[change-flag case]', [], true],
+    ['E2E tests failed (job succeededWithIssues) → did not pass',
+      { ...base, prodDeployJobs: [job('skipped')], stages: [st('DeployProductionVM', 'succeeded')],
+        e2eRun: { jobs: [{ job: 'RunE2ETests', result: 'succeededWithIssues' }] } },
+      'did not pass (RunE2ETests=succeededWithIssues)', null, '[change-flag case]', [], true],
+    ['no E2E job in the timeline → did not run',
+      { ...base, prodDeployJobs: [job('skipped')], stages: [st('DeployProductionVM', 'succeeded')],
+        e2eRun: { jobs: [] } },
+      'E2E did not run, so', null, '[change-flag case]', [], true],
+    ['E2E SUCCEEDED and jobs still skipped → the change-flag diagnosis, not E2E',
+      { ...base, prodDeployJobs: [job('skipped')], stages: [st('DeployProductionVM', 'succeeded')],
+        e2eRun: { jobs: [{ job: 'RunE2ETests', result: 'succeeded' }] } },
+      '[change-flag case]', null, 'E2E', [], true],
+    ['E2E skipped but the project does not gate on E2E → unchanged',
+      { ...base, prodDeployJobs: [job('skipped')], stages: [st('DeployProductionVM', 'succeeded')],
+        e2eRun: { jobs: [{ job: 'RunE2ETests', result: 'skipped' }] } },
+      '[change-flag case]', null, 'E2E passes', [], false],
     ['no stages array at all → unchanged, still the change-flag diagnosis',
       { ...base, prodDeployJobs: [job('skipped')] }, '[change-flag case]', null, 'SKIPPED WHOLESALE'],
     // …and it must not steal the not-reached case: an in-flight stage carries a null result, so
@@ -5023,8 +5059,8 @@ function selfTestSummaries() {
   // authoritative for "has it started"), and `mustNot` carries the same weight it does in
   // the verdict cases below — this defect was a wrong PHRASE appearing, and a
   // contains-check alone cannot catch that.
-  for (const [label, eff, expect, rawStatus, mustNot, skipParams] of cases) {
-    const got = prodNotDeployedReason(eff, rawStatus, skipParams);
+  for (const [label, eff, expect, rawStatus, mustNot, skipParams, needsE2E = false] of cases) {
+    const got = prodNotDeployedReason(eff, rawStatus, skipParams, needsE2E);
     const ok = expect === null
       ? got === null
       : typeof got === 'string' && got.includes(expect) && (!mustNot || !got.includes(mustNot));
