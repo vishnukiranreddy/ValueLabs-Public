@@ -1426,7 +1426,9 @@ async function cmdNightlyOk(buildId) {
 // real one from the project (processProfile); this list is the fallback set.
 const WORKING_STATES = ['Doing', 'Committed', 'In Progress', 'Active'];
 const TERMINAL_STATES = ['Done', 'Closed', 'Removed', 'Resolved'];
-const DEFAULT_STALE_HOURS = 24;
+// 3 hours (owner rule 2026-12-24, PODGovernance #8991): a held item nobody has touched for 3 hours can be
+// reclaimed. It was 24, and a session that ended mid-item kept its item for a day.
+const DEFAULT_STALE_HOURS = 3;
 
 /**
  * The state that marks an item as HELD, per work-item type.
@@ -1644,7 +1646,7 @@ function hoursSince(iso) {
 /**
  * Parse an hours argument. NOT `Number(x) || DEFAULT` — that treats a legitimate
  * `0` as "missing" and silently substitutes the default, so `stale 0` (show me
- * everything) would quietly behave as `stale 24`. Only absent/blank/NaN falls
+ * everything) would quietly behave as the default. Only absent/blank/NaN falls
  * back.
  */
 function parseHours(arg) {
@@ -7228,7 +7230,7 @@ async function main() {
     '    deploy-report <buildId> [--dry-run]       Say on each work item its change reached Dev/Production; close at the Dev deploy (keep-open waits for a "[#id last]" subject)',
     '    keep-open-review [--days N] [--fix]       keep-open items: finished, never shipped a slice, or idle N days (7); --fix untags the finished',
       '    nightly-ok    <buildId>                   Nightly PASSED: comment and close that bug, so the next outage opens a fresh one',
-      '    stale  [hours]                            Abandoned leases: working-state items idle >= N hours (default 24)',
+      '    stale  [hours]                            Abandoned leases: working-state items idle >= N hours (default 3)',
       '    claim  <id> [hours]                       Take a lease: sets state+assignee atomically (rev CAS); refuses if held',
       '    heartbeat <id>                            Refresh a lease you hold during long work',
       '    link-commit <id> <sha> <repoId> <projId> Link commit to WI',
