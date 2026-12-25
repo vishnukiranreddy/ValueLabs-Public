@@ -283,4 +283,47 @@ function e2eWindowDecision({ branch = 'main', now, params = {}, hours = DEFAULT_
   };
 }
 
-module.exports = { e2eWindowDecision, DEFAULT_E2E_RELEASE_HOURS, classifyTimeline, cancelDecision, EXECUTING, isQueuedNotStarted, QUEUED_LABEL, prodLagVerdict, rewrittenTwin, queueDecision, QUEUE_BLOCKING_STATUSES };
+/**
+ * The UTC times ("03:00") of a project's release runs, read from the `schedules:` block of its
+ * pipeline YAML, so no project's hours are written into this shared file. A release schedule is one
+ * whose displayName contains "release", the word the pipelines' change detection matches too.
+ * Returns [] when there is none, or when any release cron cannot be read: part of a list would
+ * read as the whole of it.
+ */
+function releaseTimes(yml) {
+  const lines = String(yml || '').split(/\r?\n/);
+  const start = lines.findIndex((l) => /^schedules:\s*(#.*)?$/.test(l));
+  if (start === -1) return [];
+  const entries = [];
+  for (const line of lines.slice(start + 1)) {
+    if (/^[^\s#-]/.test(line)) break; // the next top-level key; a list item may sit in column 0
+    const m = /^\s*(-\s+)?(cron|displayName):\s*(?:"([^"]*)"|'([^']*)'|(.*?))\s*(?:\s#.*)?$/.exec(line);
+    if (/^\s*-\s+(cron|displayName):/.test(line)) entries.push({});
+    if (m && entries.length) entries[entries.length - 1][m[2]] = m[3] ?? m[4] ?? m[5];
+  }
+  const times = new Set();
+  for (const e of entries.filter((x) => /release/i.test(x.displayName || ''))) {
+    const [minute, hour] = String(e.cron || '').trim().split(/\s+/);
+    const hours = cronHours(hour);
+    if (!/^[0-5]?\d$/.test(minute || '') || !hours) return [];
+    for (const h of hours) times.add(`${String(h).padStart(2, '0')}:${minute.padStart(2, '0')}`);
+  }
+  return [...times].sort();
+}
+
+/** The hours a cron hour field names (lists, ranges and steps), or null when it is not valid. */
+function cronHours(field) {
+  const hours = [];
+  for (const part of String(field || '').split(',')) {
+    const m = /^(?:\*|(\d{1,2})(?:-(\d{1,2}))?)(?:\/(\d{1,2}))?$/.exec(part);
+    if (!m) return null;
+    const from = m[1] === undefined ? 0 : Number(m[1]);
+    const to = m[2] !== undefined ? Number(m[2]) : m[1] === undefined || m[3] !== undefined ? 23 : from;
+    const step = m[3] === undefined ? 1 : Number(m[3]);
+    if (from > to || to > 23 || step < 1) return null;
+    for (let h = from; h <= to; h += step) hours.push(h);
+  }
+  return hours;
+}
+
+module.exports = { releaseTimes, e2eWindowDecision, DEFAULT_E2E_RELEASE_HOURS, classifyTimeline, cancelDecision, EXECUTING, isQueuedNotStarted, QUEUED_LABEL, prodLagVerdict, rewrittenTwin, queueDecision, QUEUE_BLOCKING_STATUSES };
