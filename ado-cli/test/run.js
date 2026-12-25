@@ -193,6 +193,20 @@ if (process.env.ADO_CLI_TEST_OFFLINE !== '1') {
   check('e2e window: custom hours are read', add('10:30', { hours: [12] }) === true && add('09:00', { hours: [12] }) === false);
   check('e2e window: no hours set adds nothing', add('07:55', { hours: [] }) === false);
 }
+// ci-health names the project's own release times, read from its pipeline YAML (TestLens #365).
+{
+  const { releaseTimes } = require(path.join(ROOT, 'lib', 'build-state.cjs'));
+  const s = (cron, name) => `- cron: "${cron}"\n  displayName: ${name}\n  branches:\n    include:\n    - main\n`;
+  const at = (...entries) => releaseTimes(`trigger: none\n\nschedules:\n${entries.join('')}\npool: x\n`).join(' ');
+  check('release times: two schedules are merged in order', at(s('0 3,5,21 * * *', 'Odd-hour release (UTC)'), s('0 1,7 * * *', 'Release + Playwright E2E')) === '01:00 03:00 05:00 07:00 21:00');
+  check('release times: a step', at(s('0 */6 * * *', 'release')) === '00:00 06:00 12:00 18:00');
+  check('release times: a range, a stepped range and the minute', at(s('30 1-3,8-12/2 * * *', 'release')) === '01:30 02:30 03:30 08:30 10:30 12:30');
+  check('release times: a schedule that is not a release is left out', at(s('0 4 * * *', 'Nightly backup'), s('0 9 * * *', 'release')) === '09:00');
+  check('release times: one unreadable release cron names none', at(s('0 9 * * *', 'release'), s('0 25 * * *', 'release')) === '');
+  check('release times: displayName first, indented, single quotes, CRLF', releaseTimes("schedules:\r\n  # note\r\n  - displayName: 'A release'  # why\r\n    cron: '0 9 * * *'  # nine\r\n").join() === '09:00');
+  check('release times: a cron outside schedules is not read', releaseTimes(`schedules:\n${s('0 9 * * *', 'release')}other:\n${s('0 4 * * *', 'release')}`).join() === '09:00');
+  check('release times: no schedules gives none', releaseTimes('trigger: none\n').length === 0 && releaseTimes('').length === 0);
+}
 // #7617: a phone update whose runtime version matches no installed app is a warning, not a tick.
 {
   const { environmentPivot, phoneAppCounts } = require(path.join(ROOT, 'lib', 'cicd-dashboard.cjs'));

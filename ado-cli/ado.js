@@ -181,8 +181,11 @@ function readTriggerIncludePaths() {
   }
   const lines = yml.split(/\r?\n/);
   // `trigger: none` means no run on push; every commit waits for the next scheduled release
-  // run (every 3 hours), so there is no path list and the raw count is the right one, not a fallback.
-  if (lines.some((l) => /^trigger:\s*none\s*(#.*)?$/.test(l))) return { paths: [], none: true, why: '`trigger: none`' };
+  // run, so there is no path list and the raw count is the right one, not a fallback.
+  if (lines.some((l) => /^trigger:\s*none\s*(#.*)?$/.test(l))) {
+    const { releaseTimes } = require('./lib/build-state.cjs');
+    return { paths: [], none: true, releases: releaseTimes(yml), why: '`trigger: none`' };
+  }
   const start = lines.findIndex((l) => /^trigger:\s*$/.test(l));
   if (start === -1) return { paths: [], why: 'no top-level `trigger:` block' };
 
@@ -6469,7 +6472,7 @@ async function cmdCiHealth(branch) {
           // version set the specific note above this block and the line below silently
           // replaced it.
           gitNote = trigger.none
-            ? 'trigger: none: no run on push, so every commit since the newest run waits for the next scheduled release run (every 3 hours: 00, 03, 06 ... 21 UTC); that is expected, not starvation'
+            ? `trigger: none: no run on push, so every commit since the newest run waits for the next scheduled release run${trigger.releases.length ? ` (${trigger.releases.join(', ')} UTC)` : ''}; that is expected, not starvation`
             : TRIGGER_PATHS.length
             ? 'could not count trigger-path commits; falling back to the RAW count, which over-reports'
             : `could not read trigger paths from azure-pipelines.yml (${trigger.why}); falling back to the RAW count, which over-reports`;
