@@ -23,6 +23,10 @@
  *  - NOT `succeededWithIssues`: the E2E stage lands there routinely, which is why an earlier watcher
  *    refused to promote it (alert fatigue gets a watcher ignored).
  *
+ *  - while the watcher runs, the build still reads as in progress even after a cancel, so its status
+ *    and result alone cannot tell a cancel from a timeout. `cancelRequested` (wasCancelRequested,
+ *    below) can: Azure DevOps writes who cancelled the build on each job the cancel stopped.
+ *
  * The watcher stages themselves (`PipelineWatch`, `NightlyWatch`) are never counted: the one
  * running is still in progress, and the other belongs to a different kind of run.
  */
@@ -40,7 +44,15 @@ const WATCH_STAGES = new Set(['PipelineWatch', 'NightlyWatch']);
 const RELEASE_SKIPPED_TAG = 'release-skipped';
 
 /**
- * @param {{ rawStatus?: string, rawResult?: string, stages?: Array<{ identifier?: string, name?: string, result?: string|null }> }} build
+ * Did somebody, or a step, cancel this build? Read from its timeline records: each job a cancel
+ * stops carries "The build was canceled by <name>." A job that ran out of time says something else.
+ */
+function wasCancelRequested(records) {
+  return (records || []).some((r) => ((r && r.issues) || []).some((i) => /^The build was canceled by /i.test(String((i && i.message) || ''))));
+}
+
+/**
+ * @param {{ rawStatus?: string, rawResult?: string, cancelRequested?: boolean, stages?: Array<{ identifier?: string, name?: string, result?: string|null }> }} build
  * @returns {{ red: boolean, reason: string, stages: Array<{ identifier: string, name: string, result: string }> }}
  */
 function pipelineRedDecision(build) {
@@ -50,7 +62,7 @@ function pipelineRedDecision(build) {
   }
   const status = String(build && build.rawStatus || '').toLowerCase();
   const result = String(build && build.rawResult || '').toLowerCase();
-  const runCancelled = status === 'cancelling' || result === 'canceled';
+  const runCancelled = status === 'cancelling' || result === 'canceled' || (build && build.cancelRequested) === true;
   const notRed = runCancelled ? 'the run was cancelled and no stage failed, which is not a failure' : 'no stage failed';
   const stages = Array.isArray(build && build.stages) ? build.stages : null;
   if (!stages) {
@@ -120,4 +132,4 @@ function failFastDecision(input) {
   return { allowed: true, code: 'cancel', reason: `a job in ${self || 'this run'} failed and nothing unsafe is executing` };
 }
 
-module.exports = { pipelineRedDecision, failFastDecision, SAFE_TO_CANCEL, WATCH_STAGES, RELEASE_SKIPPED_TAG };
+module.exports = { pipelineRedDecision, wasCancelRequested, failFastDecision, SAFE_TO_CANCEL, WATCH_STAGES, RELEASE_SKIPPED_TAG };

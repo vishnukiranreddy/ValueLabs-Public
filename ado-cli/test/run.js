@@ -228,5 +228,19 @@ if (process.env.ADO_CLI_TEST_OFFLINE !== '1') {
   const pn = phoneAppCounts('nothing');
   check('phone: a log without the lines reads null', pn.androidApps === null && pn.iosApps === null);
 }
+
+// pipeline-red: a cancel is told from a timeout by what Azure DevOps wrote on the stopped jobs, because
+// the build still reads as in progress while its watcher runs (PODGovernance #9773).
+{
+  const { pipelineRedDecision, wasCancelRequested } = require('../lib/pipeline-red.cjs');
+  const job = (message) => [{ type: 'Job', result: 'canceled', issues: [{ type: 'error', message }] }];
+  const cancelled = wasCancelRequested(job('The build was canceled by Some Person.'));
+  const timedOut = wasCancelRequested(job('The job running on agent X ran longer than the maximum time of 60 minutes.'));
+  const red = (cancelRequested, result) => pipelineRedDecision({ rawStatus: 'inProgress', cancelRequested, stages: [{ identifier: 'CI', name: 'CI', result }] }).red;
+  check('pipeline-red: a run cancelled by hand, nothing failed, is not red', cancelled === true && red(cancelled, 'canceled') === false);
+  check('pipeline-red: a job that ran out of time is still red', timedOut === false && red(timedOut, 'canceled') === true);
+  check('pipeline-red: a cancelled run with a failed stage is still red', red(true, 'failed') === true);
+  check('pipeline-red: no records, or none with issues, is not a cancel', !wasCancelRequested(undefined) && !wasCancelRequested([{ type: 'Job' }, null]));
+}
 console.log(failed ? `\n${failed} failed` : '\nall passed');
 process.exit(failed ? 1 : 0);

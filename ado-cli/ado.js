@@ -1118,6 +1118,7 @@ async function cmdPipelineAlert(buildId, dryRun = false) {
   const { pipelineRedDecision } = require('./lib/pipeline-red.cjs');
   const decision = pipelineRedDecision({
     rawStatus: b.status, rawResult: b.result, stages: eff.unknown ? null : eff.stages,
+    cancelRequested: eff.cancelRequested, // the status still reads inProgress while the watcher runs
     tags: Array.isArray(b.tags) ? b.tags : [], // a release that skipped itself says so
   });
   if (!decision.red) { out({ action: 'none', buildId, reason: decision.reason }); return; }
@@ -4212,6 +4213,7 @@ async function buildEffectiveState(id) {
 
   return {
     awaitingApproval, approvalDenied, deniedStages, failed, stages, unknown: false,
+    cancelRequested: require('./lib/pipeline-red.cjs').wasCancelRequested(records),
     // see the comment above the computation — this is COVERED wall clock, not a
     // sum of durations, and the two differ by ~8 minutes on this pipeline.
     stageWallSeconds,
