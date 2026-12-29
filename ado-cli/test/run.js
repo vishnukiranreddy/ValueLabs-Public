@@ -240,7 +240,7 @@ if (process.env.ADO_CLI_TEST_OFFLINE !== '1') {
 // pipeline-red: a cancel is told from a timeout by what Azure DevOps wrote on the stopped jobs, because
 // the build still reads as in progress while its watcher runs (PODGovernance #9773).
 {
-  const { pipelineRedDecision, wasCancelRequested } = require('../lib/pipeline-red.cjs');
+  const { pipelineRedDecision, wasCancelRequested, stagesWithFailedJob } = require('../lib/pipeline-red.cjs');
   const job = (message) => [{ type: 'Job', result: 'canceled', issues: [{ type: 'error', message }] }];
   const cancelled = wasCancelRequested(job('The build was canceled by Some Person.'));
   const timedOut = wasCancelRequested(job('The job running on agent X ran longer than the maximum time of 60 minutes.'));
@@ -249,6 +249,15 @@ if (process.env.ADO_CLI_TEST_OFFLINE !== '1') {
   check('pipeline-red: a job that ran out of time is still red', timedOut === false && red(timedOut, 'canceled') === true);
   check('pipeline-red: a cancelled run with a failed stage is still red', red(true, 'failed') === true);
   check('pipeline-red: no records, or none with issues, is not a cancel', !wasCancelRequested(undefined) && !wasCancelRequested([{ type: 'Job' }, null]));
+  // a cancel that also stops another job records the stage as canceled, and only the job as failed (PODGovernance #10270).
+  const withFailed = stagesWithFailedJob([
+    { type: 'Job', identifier: 'CI.BuildAPI.__default', result: 'failed' }, { type: 'Job', identifier: 'E2E.Run.__default', result: 'canceled' },
+    { type: 'Task', identifier: 'Deploy.x', result: 'failed' }, { type: 'Job', result: 'succeeded' }, null,
+  ]);
+  check('pipeline-red: only a stage with a failed job is named', withFailed.size === 1 && withFailed.has('CI') && stagesWithFailedJob(undefined).size === 0);
+  const cancelledStage = (hasFailedJob) => pipelineRedDecision({ rawStatus: 'inProgress', cancelRequested: true, stages: [{ identifier: 'CI', name: 'CI', result: 'canceled', hasFailedJob }] });
+  check('pipeline-red: a cancelled stage that holds a failed job is red, and reads failed', cancelledStage(true).red === true && cancelledStage(true).reason === 'CI (failed)');
+  check('pipeline-red: a cancelled stage with no failed job is not', cancelledStage(false).red === false);
 }
 console.log(failed ? `\n${failed} failed` : '\nall passed');
 process.exit(failed ? 1 : 0);

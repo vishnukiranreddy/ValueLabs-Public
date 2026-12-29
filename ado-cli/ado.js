@@ -4172,8 +4172,10 @@ async function buildEffectiveState(id) {
   // file and edited freely. The identifier is the YAML `- stage: CI` id and only
   // changes when someone renames the stage itself. Same reasoning the Production
   // deploy check below already applies to job identifiers.
+  const withFailedJob = require('./lib/pipeline-red.cjs').stagesWithFailedJob(records);
   const stages = stageRecords.map((r) => ({
     name: r.name, identifier: r.identifier, state: r.state, result: r.result,
+    hasFailedJob: withFailedJob.has(r.identifier), // a cancelled stage can hold the job that failed
   }));
 
   // the WALL CLOCK this build's stages have covered, overlaps merged.

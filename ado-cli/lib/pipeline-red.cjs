@@ -18,6 +18,8 @@
  *    stopped it", and the failed stage it leaves behind is the evidence. A run cancelled with
  *    nothing failed (status `cancelling`, or result `canceled`, and no `failed` stage) is still not
  *    red, and its `canceled` stages are not counted, because the cancel itself caused them.
+ *  - EXCEPT a stage that holds a failed JOB (`hasFailedJob`, stagesWithFailedJob below): when the cancel
+ *    also stops another job of that stage, Azure DevOps records the stage as `canceled`, not `failed`.
  *  - NOT `skipped`: a stage whose condition was false (a docs-only push, a lapsed Production
  *    approval) did not fail.
  *  - NOT `succeededWithIssues`: the E2E stage lands there routinely, which is why an earlier watcher
@@ -51,8 +53,15 @@ function wasCancelRequested(records) {
   return (records || []).some((r) => ((r && r.issues) || []).some((i) => /^The build was canceled by /i.test(String((i && i.message) || ''))));
 }
 
+/** The identifiers of the stages that hold a job whose result is `failed` (a job reads `<stage>.<job>...`). */
+function stagesWithFailedJob(records) {
+  return new Set((records || [])
+    .filter((r) => r && r.type === 'Job' && String(r.result || '').toLowerCase() === 'failed')
+    .map((r) => String(r.identifier || '').split('.')[0]));
+}
+
 /**
- * @param {{ rawStatus?: string, rawResult?: string, cancelRequested?: boolean, stages?: Array<{ identifier?: string, name?: string, result?: string|null }> }} build
+ * @param {{ rawStatus?: string, rawResult?: string, cancelRequested?: boolean, stages?: Array<{ identifier?: string, name?: string, result?: string|null, hasFailedJob?: boolean }> }} build
  * @returns {{ red: boolean, reason: string, stages: Array<{ identifier: string, name: string, result: string }> }}
  */
 function pipelineRedDecision(build) {
@@ -72,8 +81,11 @@ function pipelineRedDecision(build) {
   const redResults = runCancelled ? ['failed'] : ['failed', 'canceled'];
   const redStages = stages
     .filter((s) => s && !WATCH_STAGES.has(String(s.identifier || '')))
-    .filter((s) => redResults.includes(String(s.result || '').toLowerCase()))
-    .map((s) => ({ identifier: String(s.identifier || ''), name: String(s.name || s.identifier || ''), result: String(s.result).toLowerCase() }));
+    .map((s) => ({
+      identifier: String(s.identifier || ''), name: String(s.name || s.identifier || ''),
+      result: runCancelled && s.hasFailedJob === true ? 'failed' : String(s.result || '').toLowerCase(),
+    }))
+    .filter((s) => redResults.includes(s.result));
   if (redStages.length === 0) return { red: false, reason: notRed, stages: [] };
   return {
     red: true,
@@ -132,4 +144,4 @@ function failFastDecision(input) {
   return { allowed: true, code: 'cancel', reason: `a job in ${self || 'this run'} failed and nothing unsafe is executing` };
 }
 
-module.exports = { pipelineRedDecision, wasCancelRequested, failFastDecision, SAFE_TO_CANCEL, WATCH_STAGES, RELEASE_SKIPPED_TAG };
+module.exports = { pipelineRedDecision, wasCancelRequested, stagesWithFailedJob, failFastDecision, SAFE_TO_CANCEL, WATCH_STAGES, RELEASE_SKIPPED_TAG };
