@@ -1233,6 +1233,7 @@ async function cmdDeployReport(buildId, dryRun = false) {
   const warn = (msg) => console.log(`##vso[task.logissue type=warning]deploy-report: ${msg}`);
   if (!buildId) { err('Usage: ado.js deploy-report <buildId> [--dry-run]'); return; }
   const lib = require('./lib/deploy-report.cjs');
+  const why = lib.whyFailed;
   const report = { buildId: Number(buildId), dryRun, environments: [] };
   try {
     const b = await get(`/${PROJECT}/_apis/build/builds/${buildId}?api-version=7.1`);
@@ -1266,7 +1267,7 @@ async function cmdDeployReport(buildId, dryRun = false) {
         try {
           log = git(['log', '--format=%H%x1f%s', `${prev.sourceVersion}..${b.sourceVersion}`]);
         } catch (e) {
-          entry.skipped = `git could not list ${prev.sourceVersion.slice(0, 9)}..${String(b.sourceVersion).slice(0, 9)} (${e.message.split('\n')[0]})`;
+          entry.skipped = `git could not list ${prev.sourceVersion.slice(0, 9)}..${String(b.sourceVersion).slice(0, 9)} (${why(e)})`;
           warn(`${env}: ${entry.skipped}`);
           continue;
         }
@@ -1287,6 +1288,16 @@ async function cmdDeployReport(buildId, dryRun = false) {
               : act0;
             Object.assign(row, { state: f['System.State'], ...act });
             if (dryRun || !act.comment) continue;
+            // PODGovernance #10269: link the run in the item's Development section. Never stops the comment or the close.
+            if (!unverified) {
+              try {
+                await patchWI(`/${PROJECT}/_apis/wit/workitems/${id}?api-version=7.1`, lib.buildLinkPatch(b.id));
+                row.linked = true;
+              } catch (e) {
+                if (lib.linkAlreadyThere(why(e))) row.linked = true;
+                else warn(`${env}: #${id}: could not link build ${b.id}: ${why(e)}`);
+              }
+            }
             const thread = await get(`/${PROJECT}/_apis/wit/workItems/${id}/comments?$top=50&api-version=7.1-preview.3`);
             if (lib.alreadyReported((thread.comments || []).map((c) => c.text), env, b.id)) { row.alreadyReported = true; continue; }
             await post(`/${PROJECT}/_apis/wit/workItems/${id}/comments?api-version=7.1-preview.3`, { text });
@@ -1304,17 +1315,17 @@ async function cmdDeployReport(buildId, dryRun = false) {
             }
             if (tagOps.length) row.tagsRemoved = act.dropTags;
           } catch (e) {
-            row.error = e.message.split('\n')[0];
+            row.error = why(e);
             warn(`${env}: #${id}: ${row.error}`);
           }
         }
       } catch (e) {
-        entry.error = e.message.split('\n')[0];
+        entry.error = why(e);
         warn(`${env}: ${entry.error}`);
       }
     }
   } catch (e) {
-    report.error = e.message.split('\n')[0];
+    report.error = why(e);
     warn(report.error);
   }
   out(report);

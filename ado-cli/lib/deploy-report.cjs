@@ -137,6 +137,27 @@ function deployDecision(wi, env, { lastSlice = false } = {}) {
   return { comment: true, close, dropTags: openOnlyTags(wi.tags), reason: kept ? `last slice shipped: ${KEEP_OPEN_TAG} taken off, passed the Dev deploy` : 'passed the Dev deploy' };
 }
 
+/**
+ * PODGovernance #10269: the link that shows the run in the item's Development section. The Deployment
+ * section takes Classic releases only. Dev and Production of one run are the same link.
+ */
+function buildLinkPatch(buildId) {
+  return [{
+    op: 'add',
+    path: '/relations/-',
+    value: { rel: 'ArtifactLink', url: `vstfs:///Build/Build/${buildId}`, attributes: { name: 'Integrated in build' } },
+  }];
+}
+
+/** One line saying why a call failed. An HTTP refusal is { status, body }, with no message of its own. */
+function whyFailed(e) {
+  const text = e?.body?.message || e?.message || (e?.status ? `HTTP ${e.status}` : String(e));
+  return String(text).split('\n')[0];
+}
+
+/** Whether a refused link only means the item has it already (Production after Dev, or a retried run). */
+const linkAlreadyThere = (message) => /already exists/i.test(String(message || ''));
+
 /** Whether this run's timeline counts as a deploy to `env`. Dev also needs the Smoke gate to pass. */
 function deployedTo(eff, env) {
   if (!eff || eff.unknown) return false;
@@ -167,5 +188,5 @@ function unverifiedDevComment(buildNumber, sha, smokeResult) {
 
 module.exports = {
   subjectRefs, itemsFromLog, lastSliceRefs, lastSlicesFromLog, openOnlyTags, OPEN_ONLY_TAGS, deployComment, alreadyReported, deployAction, deployedTo,
-  devDeployUnverified, unverifiedDevComment, ENV_LABEL, KEEP_OPEN_TAG,
+  devDeployUnverified, unverifiedDevComment, buildLinkPatch, linkAlreadyThere, whyFailed, ENV_LABEL, KEEP_OPEN_TAG,
 };

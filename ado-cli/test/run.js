@@ -74,6 +74,14 @@ fs.rmSync(tmp, { recursive: true, force: true });
     deployAction(pbi(`mobile; ${KEEP_OPEN_TAG}`), 'dev').close === false && deployAction(pbi(KEEP_OPEN_TAG), 'dev').comment === true);
   check('deploy-report: keep-open matches in any case', deployAction(pbi('Keep-Open'), 'dev').close === false);
   check('deploy-report: Production never closes, tagged or not', deployAction(pbi(''), 'prod').close === false);
+  const { buildLinkPatch, linkAlreadyThere, whyFailed } = require(path.join(ROOT, 'lib', 'deploy-report.cjs'));
+  const link = buildLinkPatch(4156)[0].value;
+  check('deploy-report: links the run as Integrated in build',
+    link.url === 'vstfs:///Build/Build/4156' && link.attributes.name === 'Integrated in build');
+  check('deploy-report: a link already there is not a fault, any other refusal is',
+    linkAlreadyThere(whyFailed({ status: 400, body: { message: 'Relation already exists.' } })) && !linkAlreadyThere(whyFailed({ status: 403 })));
+  check('deploy-report: says why for an HTTP refusal and for a network error',
+    whyFailed({ status: 403 }) === 'HTTP 403' && whyFailed(new Error('ECONNRESET\nmore')) === 'ECONNRESET');
 }
 
 // #8590: keep-open and impl-pending come off at the right time.
